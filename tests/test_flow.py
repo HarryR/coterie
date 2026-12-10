@@ -3,12 +3,13 @@
 # Run from sketch/:  /usr/bin/python3 -m unittest tests.test_flow
 import itertools
 import unittest
-from coterie.common import Policy, secret
+from coterie.common import Policy, inner_prod, secret
 from coterie.type3 import G1
-from coterie.zipe import (ZIPE_MPK, add2, scale2, vec1, dot2, zipe_setup, zipe_keygen, zipe_encrypt,
+from coterie.zipe import (ZIPE_MPK, add2, scale2, vec1, dot2, pair_vec, zipe_setup, zipe_keygen, zipe_encrypt,
                           zipe_decrypt, zipe_key_verify, zipe_mpk_rerand, zipe_mpk_vector, zipe_mpk_from_vector)
-from coterie.flow_zipe import (H, H_rho, Mask, ZBlindedKey, agrees, arbitrator_setup, arbitrator_certify,
-                               arbitrator_check, associated_data, committed_Y, id_key, member_check,
+from coterie.flow_zipe import (DONT_CARE, H, H_rho, PINNED_0, PINNED_1, SUBTREE_TABLE, Branch, Mask, ZBlindedKey,
+                               accept_key, agrees, arbitrator_setup, arbitrator_certify, arbitrator_check,
+                               associated_data, committed_Y, counts, id_key, issue, member_check,
                                sender_broadcast, subtree_statement, subtree_vector, zkey_blind_check)
 
 NOT_A_SUBTREE = "not a subtree containing the sender"
@@ -24,7 +25,7 @@ class Group:
         self.msk_z, self.mpk_z = zipe_setup(l + 1)
         self.members: list[Policy] = list(itertools.product([0, 1], repeat=l))
         self.masks: list[Mask] = list(itertools.product([True, False], repeat=l))
-        self.keys = {b: zipe_keygen(self.msk, id_key(b)) for b in self.members}
+        self.keys = {b: issue(self.msk, b) for b in self.members}
 
 
 class EveryBroadcast(unittest.TestCase):
@@ -34,8 +35,8 @@ class EveryBroadcast(unittest.TestCase):
 
     def every_broadcast(self, l: int) -> None:
         g = Group(l)
-        # what a member does on receipt of a key (Issue)
-        self.assertTrue(all(zipe_key_verify(g.mpk, key) for key in g.keys.values()))
+        # what a member does on receipt of a key (AcceptKey)
+        self.assertTrue(all(accept_key(g.mpk, key, b) for b, key in g.keys.items()))
         for sender in g.members:
             for pinned in g.masks:
                 b, w, derived = sender_broadcast(g.mpk, g.cert, g.keys[sender], sender, subtree_vector(sender, pinned))
@@ -166,6 +167,117 @@ class ColludingArbitrator(unittest.TestCase):
 
     def test_3_id_bits(self) -> None:
         self.collude(3)
+
+
+class Issuance(unittest.TestCase):
+    """3.1: the issuer only issues bit vectors, and a member only accepts a key for their own id."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.msk, cls.mpk = zipe_setup(3)
+
+    def test_issuer_refuses_an_id_that_is_not_bits(self) -> None:
+        for bad in [(0, 2), (-1, 1), (0, secret('b'))]:
+            with self.assertRaises(ValueError):
+                issue(self.msk, bad)
+
+    def test_member_accepts_their_own_key(self) -> None:
+        self.assertTrue(accept_key(self.mpk, issue(self.msk, (0, 1)), (0, 1)))
+
+    def test_member_rejects_a_key_for_another_id(self) -> None:
+        # a valid key, so KeyVerify alone accepts it
+        key = issue(self.msk, (1, 1))
+        self.assertTrue(zipe_key_verify(self.mpk, key))
+        self.assertFalse(accept_key(self.mpk, key, (0, 1)))
+
+    def test_member_rejects_a_key_from_another_issuer(self) -> None:
+        other_msk, _ = zipe_setup(3)
+        self.assertFalse(accept_key(self.mpk, issue(other_msk, (0, 1)), (0, 1)))
+
+
+class CountingTable(unittest.TestCase):
+    """4.1, the counting lemma: <x, y'> is a sum of table entries, each 0 or 1."""
+
+    def test_subtree_table_counts(self) -> None:
+        self.assertTrue(counts(SUBTREE_TABLE))
+
+    def test_a_wrong_sign_or_a_missing_share_does_not_count(self) -> None:
+        # pinned to 1 without its share of the constant goes negative for a receiver bit of 1
+        self.assertFalse(counts([Branch("pinned 1, no share", coefficient=-1, share=0)]))
+        self.assertFalse(counts([Branch("free coefficient", coefficient=2, share=0)]))
+
+    def test_inner_product_is_the_sum_of_the_table(self) -> None:
+        l = 3
+        members: list[Policy] = list(itertools.product([0, 1], repeat=l))
+        for sender in members:
+            for pinned in itertools.product([True, False], repeat=l):
+                x = subtree_vector(sender, pinned)
+                branches = [(PINNED_1 if b_i else PINNED_0) if p_i else DONT_CARE for b_i, p_i in zip(sender, pinned)]
+                self.assertEqual(x[:-1], [branch.coefficient for branch in branches])
+                self.assertEqual(x[-1], sum(branch.share for branch in branches))
+                for receiver in members:
+                    total = sum(branch.contributes(bit) for branch, bit in zip(branches, receiver))
+                    self.assertEqual(inner_prod(x, id_key(receiver)), total)
+                    self.assertEqual(total == 0, agrees(receiver, sender, pinned))
+
+
+class NonBitKey(unittest.TestCase):
+    """What a key outside the issuer's assumption would do. Made with KeyGen directly, which an
+    honest issuer never does."""
+
+    def test_no_extra_targets(self) -> None:
+        # pinned positions force the committed value to be 0 or 1 and (d) fixes the constant, so
+        # every accepted target is still a prefix of the bits the key does have
+        g = Group(2)
+        bits = (0, 5)
+        key = zipe_keygen(g.msk, id_key(bits))
+        accepted = []
+        for x in itertools.product([-1, 0, 1], [-1, 0, 1], [0, 1, 2]):
+            b, w, _ = sender_broadcast(g.mpk, g.cert, key, bits, list(x))
+            if arbitrator_check(g.apk, b, w) == "ok":
+                accepted.append(x)
+        self.assertEqual(accepted, [(0, 0, 0), (1, 0, 0)])      # everyone, or "first bit is 0"
+
+    def test_extra_reading_power(self) -> None:
+        # this one key reads the broadcasts addressed to 000 alone, to 101 alone and to 110 alone
+        l = 3
+        msk, mpk = zipe_setup(l + 1)
+        key = zipe_keygen(msk, [2, -1, -1, 1])
+        full = (True,)*l
+        readable = []
+        for member in itertools.product([0, 1], repeat=l):
+            ct, K = zipe_encrypt(mpk, subtree_vector(member, full))
+            if zipe_decrypt(key, ct) == K:
+                readable.append(member)
+        self.assertEqual(readable, [(0, 0, 0), (1, 0, 1), (1, 1, 0)])
+
+
+class OutOfBandHint(unittest.TestCase):
+    """5.10: a receiver at Hamming distance t gets K^ = K * E^(-t), E = e(K0, [s]U'). Nobody but
+    the sender knows [s]U'. If the sender publishes it, every member of the issuer opens the
+    broadcast, each with their own K0."""
+
+    def test_hint_opens_at_every_distance(self) -> None:
+        g = Group(3)
+        me = g.members[0]                                       # 000
+        b, w, K = sender_broadcast(g.mpk, g.cert, g.keys[me], me, subtree_vector(me, (True,)*g.l))
+        hint = scale2(zipe_mpk_from_vector(b.mpk).UA, w.s)      # [s]U'
+        for member in g.members:
+            t = sum(member)                                     # distance from 000
+            derived = zipe_decrypt(g.keys[member], b.ct)
+            E = pair_vec(g.keys[member].K0, hint)
+            with self.subTest(member=member):
+                self.assertEqual(derived == K, t == 0)          # without the hint, only the target
+                self.assertEqual([j for j in range(g.l + 1) if derived * E**j == K], [t])
+
+    def test_another_members_key_does_not_help(self) -> None:
+        g = Group(3)
+        me = g.members[0]
+        b, w, K = sender_broadcast(g.mpk, g.cert, g.keys[me], me, subtree_vector(me, (True,)*g.l))
+        hint = scale2(zipe_mpk_from_vector(b.mpk).UA, w.s)
+        derived = zipe_decrypt(g.keys[(0, 1, 1)], b.ct)
+        E_other = pair_vec(g.keys[(1, 1, 1)].K0, hint)
+        self.assertFalse(any(derived * E_other**j == K for j in range(g.l + 1)))
 
 
 if __name__ == "__main__":

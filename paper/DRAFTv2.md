@@ -234,7 +234,14 @@ Here $\mathsf{mpk}$ is read as its vector of $2n + 5$ elements of $\mathbb{G}_2$
 1. $\vec{y} = (b_1, \dots, b_\ell, 1)$
 2. $\mathsf{sk} = \mathsf{KeyGen}(\mathsf{msk}, \vec{y})$
 
-The member runs $\mathsf{KeyVerify}(\mathsf{mpk}, \mathsf{sk})$ and discards the key on $\bot$
+The issuer builds $\vec{y}$ from the id itself and never accepts a vector from a member. So every key vector it issues is $\ell$ bits followed by 1, which 4.1 depends on
+
+**$\mathsf{AcceptKey}(\mathsf{mpk}, \mathsf{sk}, \vec{b}) \to \mathsf{ok}$ or $\bot$**, run by the member on receipt, for their own id $\vec{b}$
+
+1. If $\vec{y} \ne (b_1, \dots, b_\ell, 1)$: output $\bot$
+2. Output $\mathsf{KeyVerify}(\mathsf{mpk}, \mathsf{sk})$
+
+The member discards the key on $\bot$
 
 ### 3.2 Encoding a subtree
 
@@ -250,6 +257,16 @@ For a receiver whose key vector is $\vec{y} = (y_1, \dots, y_\ell, 1)$, with $y_
 $$\langle \vec{x}, \vec{y} \rangle = \#\{ i \le j : y_i \ne b_i \}$$
 
 It is zero iff the receiver shares the sender's first $j$ bits. The count is at most $\ell$, and $\ell < q$, so it cannot wrap round to zero in $\mathbb{Z}_q$
+
+Coordinate by coordinate, the sender has three choices at each id bit. The last two columns are what the coordinate contributes to $\langle \vec{x}, \vec{y} \rangle$: $x_i\, y_i$ plus what the choice adds to $x_n$
+
+| Choice at id bit $i$ | $x_i$ | Adds to $x_n$ | Receiver's bit is 0 | Receiver's bit is 1 |
+|---|---|---|---|---|
+| Pinned, sender's bit is 0 | $1$ | 0 | 0 | 1 |
+| Pinned, sender's bit is 1 | $-1$ | 1 | 1 | 0 |
+| Don't care | $0$ | 0 | 0 | 0 |
+
+Every entry is 0 or 1. This is the subtree policy's *counting table* (4.1)
 
 ### 3.3 Broadcast
 
@@ -400,7 +417,7 @@ Every exponent of the base layer is a pair, so the public key and the ciphertext
 | 4.2 Sender anonymity | Nothing computational, given that $\pi$ is zero-knowledge | Us; a counting argument |
 | 4.3 Hidden target, payload confidentiality | SXDH. For the payload, also random oracles for $H_\rho$ and $\mathsf{KDF}$, and the AEAD | The proof in [@CGW15], if the two changes of 2.1 hold up |
 | 4.4 Issuer hiding | DDH in $\mathbb{G}_2$; payload hiding of [@CGW15] and a random oracle, because $\rho$ is derived | Us; the only place DDH is argued directly |
-| 4.5 Restriction soundness | Discrete log in $\mathbb{G}_1$ for the bit commitments, payload hiding of [@CGW15], fresh issuer randomness per key, simulation-extractability of $\pi$. For the arbitrator's view only, certificate unforgeability | Us; least complete |
+| 4.5 Restriction soundness | Discrete log in $\mathbb{G}_1$ for the bit commitments, payload hiding of [@CGW15], an issuer that uses fresh randomness per key and issues only bit vectors, simulation-extractability of $\pi$. For the arbitrator's view only, certificate unforgeability | Us; least complete |
 
 ### 4.1 Correctness
 
@@ -413,6 +430,35 @@ For every sender, every choice of pinned bits and every receiver:
 Model-checked at 2, 3 and 4 id bits: 16, 64 and 256 broadcasts.
 
 "Exactly" relies on the non-zero conditions of 2.1 and on $\ell < q$. The model is symbolic and cannot hit a zero that has probability $1/q$, so those cases are forced by hand in `review/feedback_checks.py`: a key with $r = 0$, and an issuer with $\vec{a}^\top u\, \vec{v} = 0$, each decrypt every target, and $\mathsf{KeyVerify}$ rejects both.
+
+**The counting lemma.** Take a broadcast that $\mathsf{Check}$ accepts against a public key in the class of an honest issuer's $\mathsf{mpk}$, and any key vector $\vec{y}$ that issuer has issued. Then $\langle \vec{x}, \vec{y} \rangle$ is a sum of entries of the policy's counting table, one entry per coordinate. It is an integer between 0 and $\ell$, and it is zero only if every entry is zero.
+
+Who can read a broadcast follows from this alone, for honest and dishonest senders. For an honest sender it is the identity of 3.2. For a dishonest one it needs 4.5, which is what says the ciphertext is made of rows of the table.
+
+Each ingredient has one party who enforces it:
+
+| Ingredient | Enforced by | Where |
+|------------------------------|------------------|------------------------------|
+| Key coordinates are bits, and the last is 1 | The issuer | $\mathsf{Issue}$. Nobody else can check another member's key |
+| A member's own key is for their own id | That member | $\mathsf{AcceptKey}$ |
+| Each coefficient is a row of the table, and its sign follows the sender's own bit | The arbitrator, and each member who reads | Statement (e), tied to the key by (b) and (V2) |
+| The constant is the sum of what the rows add | The arbitrator, and each member who reads | Statement (d) |
+| The public key is the issuer's | Each member who reads | Their own $\mathsf{pk}$ (3.5, 5.7) |
+| The count does not wrap | The parameters | $\ell < q$ |
+
+A sender who wants someone outside the target to read has to make the count negative somewhere. There are five ways to try, and each row above closes one:
+
+- A coefficient whose sign is another member's bit
+- A constant that is too small
+- A doctored public key, which shifts every coefficient (5.7)
+- A count that wraps round
+- A receiver key that is not bits
+
+The first three are rejected in `tests/test_flow.py`. A key that is not bits is shown there too: it gives its holder no further targets, because pinned positions force the committed value to be 0 or 1 and (d) fixes the constant, but one such key reads the broadcasts addressed to three different members.
+
+**A policy supplies a table.** The lemma does not depend on the subtree rule. Any block of coordinates with its own menu of choices can be appended to the vector, and the lemma holds for the longer vector, as long as every entry of the block's table is 0 or 1. A sum of counts is zero only if each count is, so blocks combine as AND. Key coordinates are bits in every policy here. That is a deliberate restriction: it makes a policy's obligation a finite table that can be checked by enumeration. 6.1 and 6.2 give their tables.
+
+A block in which the sender chooses coefficients freely has no such table. It would let the sender subtract from the count and cancel a mismatch anywhere else in the vector, so it cannot share a vector with a restricted block.
 
 ### 4.2 Sender anonymity
 
@@ -505,7 +551,7 @@ Pooled keys do not help: that is part of what the paper proves.
 
 - Step 5 is an outline of a reduction, not a written one. It inherits the gaps of 4.3. A generic check found no way to pass with no key, with one key for another id, or with three pooled keys, at 2 id bits (`review/membership_generic.py`), with spot checks at 3 that are not in the script
 - Step 5 needs the issuer to use fresh $r$ for every key. With one $r$ repeated, three keys combine into a valid key for a fourth id and the arbitrator accepts it (`review/membership_concrete.py`). The issuer contract's randomness is an assumption of this claim
-- Statement (e) does not force the committed value at a don't-care position to be a bit. Step 5 does, since $\vec{y}$ must be a held key's vector. So step 3 is only complete after step 5
+- Statement (e) does not force the committed value at a don't-care position to be a bit. Step 5 does, since $\vec{y}$ must be a held key's vector, and the issuer issues only bit vectors. So step 3 is only complete after step 5, and the arbitrator does not need a separate proof that the sender's key is bits. If the issuer did issue a key that is not bits, its holder could still only send to prefixes of the bits it does have; what it gains is reading (4.1)
 - Hiding proofs simulate senders, so extraction in step 2 happens next to simulated proofs. That needs simulation-extractability of the OR-composed proof, and it is what makes "fresh statement" the right condition: the extractor works on any accepted statement that no simulated proof was made for
 - The game is not written out: which honest broadcasts the adversary may ask for, and the comparison of its output against their statements
 
@@ -561,11 +607,24 @@ The wire carries $A_1' = [H_\rho(K)]A_1$, so anyone who has $\mathsf{mpk}$ can t
 
 A broadcast that is forwarded unchanged, or with only $\sigma'$ re-randomised, is accepted again by the arbitrator and by every member who could read it the first time. The construction does not prevent this and 4.5 does not count it as a break. Recognising a repeat is the hub's job. $\mathsf{stmt}$ is the same each time, so a hash of it identifies the broadcast. This is separate from rate limiting (6.6), which is about new broadcasts.
 
+### 5.10 A sender can widen a broadcast out of band
+
+A receiver whose count is $t = \langle \vec{x}, \vec{y} \rangle$ derives, by the formula of 2.1,
+
+$$\hat{K} = K \cdot E^{-t} \qquad E = e(\vec{K}_0, [s]\vec{U}')$$
+
+In the first design the mismatch landed on a public base, so a receiver at distance $t$ could strip it by guessing $t$. Here $E$ contains the receiver's own hidden $r$, and forming it takes $[s]\vec{U}'$, which nobody but the sender has. A receiver outside the target learns nothing from $\hat{K}$, not even $t$ (4.3), and two of them cannot pool, because each has a different $E$.
+
+The sender does know $s$. If they publish the pair $[s]\vec{U}'$, every member of the issuer can compute their own $E$ and recover $K$ by trying $t = 0, \dots, \ell$, recognising the right one with the AEAD or the test of 5.8 (`tests/test_flow.py`, `OutOfBandHint`).
+
+- For the subtree policy this gives a sender nothing. Depth 0 already addresses the whole group, and a sender can always pass a payload on
+- For policies that limit how widely a member may broadcast (6.1, 6.3) it is a way round the limit. It costs one pair in $\mathbb{G}_2$ per broadcast, reveals nothing about the sender's key, and opens the broadcast to members of the issuer only. It does not pass the arbitrator, so it needs a channel of its own. Those policies limit what the hub will carry, not what a sender can leak
+
 \newpage
 
 ## 6. Further directions
 
-Each of these uses the same three kinds of statement the arbitrator already checks: a per-coordinate choice from a small public menu, possibly tied to one committed bit; a linear equation in the ciphertext coefficients; a link between neighbouring coordinates. Proof size stays linear in the number of coordinates.
+Each of these uses the same three kinds of statement the arbitrator already checks: a per-coordinate choice from a small public menu, possibly tied to one committed bit; a linear equation in the ciphertext coefficients; a link between neighbouring coordinates. Proof size stays linear in the number of coordinates. Each one that adds coordinates also has to supply a counting table (4.1).
 
 ### 6.1 Broadcast radius set by the issuer (modelled)
 
@@ -580,6 +639,8 @@ Two changes to the statements:
 - Each clearance coordinate $\ell + i$ gets a fixed statement, with no choice
   - $\vec{C}_{\ell + i} = [s]\vec{W}_{\ell + i}'$
 
+Counting table: a clearance coordinate has one row, coefficient 0, which adds 0 whatever the receiver's clearance bit is. The id bits keep the table of 3.2.
+
 Effect: a junior can address their own team, a manager the department, some members everyone. `experiments/clearance.py`: over 32 broadcasts at 3 id bits the arbitrator accepts exactly the prefixes that leave only cleared bits unpinned. Cost: the vector doubles in length.
 
 ### 6.2 An issuer policy and a sender policy together (modelled)
@@ -590,13 +651,20 @@ A second block of $w$ coordinates carries channels: bits $\kappa_1, \dots, \kapp
 - $\vec{x} = (x_1, \dots, x_\ell,\; 1 - \gamma_1, \dots, 1 - \gamma_w,\; x_n)$
 - $\langle \vec{x}, \vec{y} \rangle = \#\{\text{mismatched pinned id bits}\} + \#\{\text{required channels that are off}\}$
 
+Counting table for a channel coordinate, which adds nothing to $x_n$:
+
+| Choice at channel $j$ | Coefficient | Key bit $\kappa_j = 0$ | Key bit $\kappa_j = 1$ |
+|---|---|---|---|
+| Off, $\gamma_j = 0$ | $1$ | 0 | 1 |
+| On, $\gamma_j = 1$ | $0$ | 0 | 0 |
+
 A sum of two counts is zero only if both are, so a receiver must be in the subtree **and** satisfy the channel rule. Lengths add: $\ell + w + 1$ coordinates.
 
 The sender side composes the same way; for channels the rule is "I may only switch on channels I hold", one two-way OR per channel. `experiments/dual.py`: 32 broadcasts at 2 id bits and 2 channels.
 
 Two points:
 
-- **Direction.** As modelled, a key *requires* channels to be on, so a key with no channel bits reads every channel and holding more bits means seeing less. That gives lateral traffic that members can opt into narrowing, not a private channel. For "only holders read this channel" the test runs the other way: coefficient $\gamma_j$ in the ciphertext and feature $1 - \kappa_j$ in the key. Same cost; both kinds can sit in one vector. Not modelled
+- **Direction.** As modelled, a key *requires* channels to be on, so a key with no channel bits reads every channel and holding more bits means seeing less. That gives lateral traffic that members can opt into narrowing, not a private channel. For "only holders read this channel" the test runs the other way: coefficient $\gamma_j$ in the ciphertext and feature $1 - \kappa_j$ in the key. The key coordinate is still a bit and the table still counts. Same cost; both kinds can sit in one vector. Not modelled
 - **Recipient statement.** With the requiring direction, a sender who switches on fewer channels than their own key requires cannot read the broadcast back. In `experiments/dual.py` statement (d) covers the id block only. That needs the $\mathbb{G}_2$ commitment split into one sum per block, $\vec{P}_{\text{id}}$ and $\vec{P}_{\text{ch}}$, with (V2) using both and (d) only the first: two more elements of $\mathbb{G}_2$ per extra block
 
 Combining with OR instead of AND multiplies the two tests, which needs products of features in the key. That is where quadratic growth would come from.
@@ -747,7 +815,7 @@ This write-up and its build files are in `paper/`; every other path below is rel
 | `coterie/zipe.py` | 2.1, 2.2 and the re-randomised public key |
 | `coterie/spseq.py` | 2.3 |
 | `coterie/flow_zipe.py` | 3.1–3.5: setup, broadcast, the arbitrator's check and the member's own check |
-| `tests/` | Unit tests of the package: `test_zipe.py` (2.1, 2.2), `test_spseq.py` (2.3), `test_flow.py` (3.1–3.5 end to end at 2, 3 and 4 id bits; the forged-$S$, $s = 0$ and colluding-arbitrator tests) |
+| `tests/` | Unit tests of the package: `test_zipe.py` (2.1, 2.2), `test_spseq.py` (2.3), `test_flow.py` (3.1–3.5 end to end at 2, 3 and 4 id bits; the forged-$S$, $s = 0$ and colluding-arbitrator tests; issuance, the counting table, a key that is not bits, and the hint of 5.10) |
 | `experiments/testability.py` | Generic check of what is testable in $\mathbb{G}_T$ |
 | `experiments/g1broadcast.py` | 6.9: the same check on each way of moving the broadcast to $\mathbb{G}_1$ |
 | `review/` | The reviewers' scripts: `stmt_subtree_attacks.py` (3.4), `membership_generic.py` and `membership_concrete.py` (4.5 step 5), `cgw_hybrids.py` (4.3), `hide_checks.py` (4.2, 4.3, 4.4), `hide_counts.py` (3.6), `malicious_arbitrator.py` (5.7), `parity_draft_formulas.py` (sections 2 and 3 as written), `feedback_checks.py` (the checkable $K$ of 5.8, the zero cases of 2.1, the member's check with an AEAD that opens anything). Run as `PYTHONPATH=. /usr/bin/python3 review/<file>` |

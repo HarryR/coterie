@@ -28,8 +28,14 @@ import itertools
 from coterie.common import Policy, Scalar
 from coterie.zipe import ZIPE_MPK, add2, scale2, zipe_setup, zipe_keygen, zipe_decrypt, zipe_mpk_from_vector
 from coterie.flow_zipe import (Mask, ZBroadcast, ZWitness, dont_care, pinned_0, pinned_1, is_recipient, commitments_open, S_opens,
-                       opens_to, zkey_blind_check, id_key, subtree_vector, sender_broadcast, arbitrator_certify, agrees)
+                       opens_to, zkey_blind_check, id_key, subtree_vector, sender_broadcast, arbitrator_certify, agrees,
+                       Branch, counts, SUBTREE_TABLE)
 from coterie.spseq import spseq_keygen, spseq_verify
+
+# Counting table (draft 4.1) for a channel coordinate: coefficient 1 - gamma_j, no share of the
+# constant. A channel that is off adds 1 for a key that requires it, and nothing otherwise.
+CHANNEL_TABLE = (Branch("channel off", coefficient=1, share=0), Branch("channel on", coefficient=0, share=0))
+assert counts(CHANNEL_TABLE) and counts(SUBTREE_TABLE)
 
 def dual_vector(sender: Policy, pinned: Mask, channels: Policy) -> list[Scalar]:
     x = subtree_vector(sender, pinned)

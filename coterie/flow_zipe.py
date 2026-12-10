@@ -21,7 +21,7 @@ from sympy import expand, cancel
 from .type3 import G1, pairing, G1Element, G2Element, GTElement
 from .common import Scalar, Policy, secret
 from .spseq import SPSEQ_SK, SPSEQ_PK, SPSEQ_Msg, SPSEQ_Sig, spseq_keygen, spseq_sign, spseq_verify, spseq_chgrep
-from .zipe import (Vec1, Vec2, ZIPE_MPK, ZIPE_SK, ZIPE_Ciphertext, vec1, pair_vec, scale2, add1, zipe_key_verify,
+from .zipe import (Vec1, Vec2, ZIPE_MSK, ZIPE_MPK, ZIPE_SK, ZIPE_Ciphertext, vec1, pair_vec, scale2, add1, zipe_key_verify,
                   add2, sub2, dot2, zipe_setup, zipe_keygen, zipe_point, zipe_encrypt, zipe_decrypt,
                   zipe_mpk_rerand, zipe_mpk_vector, zipe_mpk_from_vector)
 
@@ -103,6 +103,44 @@ def H_rho(K: GTElement) -> Scalar:
 
 def id_key(bits: Policy) -> list[Scalar]:
     return list(bits) + [1]
+
+# Issue in the draft. The issuer builds the key vector from the id itself and never accepts a
+# vector from a member: every key coordinate is a bit and the last is 1. That is an assumption
+# of the counting lemma (draft 4.1) which nobody but the issuer can enforce for OTHER members'
+# keys. A key outside this shape gives its holder no extra targets, but extra reading power
+# (tests/test_flow.py, NonBitKey).
+def issue(msk: ZIPE_MSK, bits: Policy) -> ZIPE_SK:
+    if any(b_i not in (0, 1) for b_i in bits):
+        raise ValueError("an id is a sequence of bits")
+    return zipe_keygen(msk, id_key(bits))
+
+# AcceptKey in the draft: what a member does on receipt. The key must be for exactly their own
+# id, and must verify against the issuer's public key.
+def accept_key(mpk: ZIPE_MPK, key: ZIPE_SK, bits: Policy) -> bool:
+    return key.y == id_key(bits) and zipe_key_verify(mpk, key)
+
+# ---- the counting table ----
+# Every policy rests on one fact: for an accepted broadcast and an honestly issued key, <x, y'>
+# is a COUNT. Each coordinate adds x_i*y'_i plus its branch's share of the constant x_n, and that
+# has to be 0 or 1 for a receiver bit of 0 and of 1. A sum of such terms is zero only if every
+# term is, so blocks whose tables pass `counts` combine by concatenation (AND).
+@dataclass(frozen=True)
+class Branch:
+    name: str
+    coefficient: int        # x_i
+    share: int              # what choosing this branch adds to the constant coordinate x_n
+
+    def contributes(self, receiver_bit: int) -> int:
+        return self.coefficient*receiver_bit + self.share
+
+def counts(table: Sequence[Branch]) -> bool:
+    return all(branch.contributes(bit) in (0, 1) for branch in table for bit in (0, 1))
+
+# The subtree policy, per id bit. Statement (e) lets the sender choose among exactly these.
+PINNED_0 = Branch("pinned, sender's bit is 0", coefficient=1, share=0)
+PINNED_1 = Branch("pinned, sender's bit is 1", coefficient=-1, share=1)
+DONT_CARE = Branch("don't care", coefficient=0, share=0)
+SUBTREE_TABLE = (PINNED_0, PINNED_1, DONT_CARE)
 
 def subtree_vector(sender: Policy, pinned: Mask) -> list[Scalar]:
     w: list[Scalar] = [(1 - 2*b_i) if p_i else 0 for b_i, p_i in zip(sender, pinned)]

@@ -21,9 +21,14 @@ from coterie.common import Policy
 from coterie.zipe import scale2, zipe_setup, zipe_keygen, zipe_decrypt
 from coterie.flow_zipe import (Mask, ZBroadcast, ZWitness, dont_care, pinned_0, pinned_1, is_recipient,
                        commitments_open, S_opens, opens_to, zkey_blind_check, id_key, subtree_vector, sender_broadcast,
-                       arbitrator_setup, arbitrator_certify, agrees)
+                       arbitrator_setup, arbitrator_certify, agrees, Branch, counts, SUBTREE_TABLE)
 from coterie.spseq import spseq_verify
 from coterie.zipe import ZIPE_MPK, zipe_mpk_from_vector
+
+# Counting table (draft 4.1): a clearance coordinate always carries coefficient 0, so it adds
+# nothing to <x, y'> whatever the receiver's clearance bit is. The id bits keep SUBTREE_TABLE.
+CLEARANCE_TABLE = (Branch("clearance coordinate", coefficient=0, share=0),)
+assert counts(CLEARANCE_TABLE) and counts(SUBTREE_TABLE)
 
 def clearance_vector(sender: Policy, pinned: Mask) -> list:
     x = subtree_vector(sender, pinned)
