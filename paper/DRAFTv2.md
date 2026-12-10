@@ -24,11 +24,11 @@ Members are the leaves of a binary tree. An id is $\ell$ bits $\vec{b} = (b_1, \
 | **Arbitrator** | Certifies issuers. Runs $\mathsf{ArbCheck}$ on each broadcast. Off-chain, e.g. a messaging hub. | Which issuer, which member, which subtree |
 | **Issuer** | Runs setup once, then issues each member a key. A contract inside a TEE, limited to $\mathbb{G}_1$ after setup. | Which member of the addressed subtree sent a broadcast. It holds the master secret, so it can read everything and see every target |
 | **Sender** | A member. Addresses a subtree they belong to, and proves so. | — |
-| **Receiver** | A member. Trial-decrypts every broadcast; the AEAD opens only if it was for them and made under their issuer's key. If it opens, runs $\mathsf{Check}$ themselves. | The sender. The subtree's depth, for which there is generic evidence only (4.3) |
+| **Receiver** | A member. Trial-decrypts every broadcast, and can tell from one element of it whether it was for them and made under their issuer's key. If so, runs $\mathsf{Check}$ themselves, and derives the key. | The sender. The subtree's depth, for which there is generic evidence only (4.3) |
 
 Goals:
 
-1. **Addressing.** A receiver recovers the derived point iff they are in the addressed subtree
+1. **Addressing.** A broadcast encapsulates a key, and a receiver recovers it iff they are in the addressed subtree. The scheme carries no payload: what is encrypted under the key is up to the application
 2. **Hidden target.** Nobody learns the target beyond what their own decryption attempt tells them
 3. **Restricted senders.** A broadcast gets past the arbitrator, and is accepted by a member who can read it, only if the target is a subtree on the sender's own path: depth 0 is the whole group, depth $\ell$ is the sender alone. A sender cannot address a neighbouring subtree
 4. **Opaque sender.** A broadcast does not identify its sender among the members of the addressed subtree, to anyone
@@ -42,7 +42,7 @@ Accepted: every member can recognise broadcasts made under their own issuer, inc
 
 **Notation.**
 
-- $e: \mathbb{G}_1 \times \mathbb{G}_2 \to \mathbb{G}_T$ is a Type-3 pairing of prime order $q$; the prime of the curve's base field plays no part here
+- $e: \mathbb{G}_1 \times \mathbb{G}_2 \to \mathbb{G}_T$ is a Type-3 pairing of prime order $q$; the prime of the curve's base field plays no part until section 8, where it is $p$
 - $\mathbb{G}_1$ and $\mathbb{G}_2$ are written additively, with generators $G_1$ and $G_2$; $\mathbb{G}_T$ is written multiplicatively
 - Scalars are in $\mathbb{Z}_q$. A superscript on it is always a shape: $\mathbb{Z}_q^2$ is pairs of scalars, $\mathbb{Z}_q^n$ vectors of length $n$, $\mathbb{Z}_q^{2 \times 2}$ matrices
 - $\mathbb{Z}_q^\times$ is the non-zero scalars
@@ -106,7 +106,7 @@ $\mathsf{Dec}$ always outputs a point and never rejects. For a ciphertext made w
 
 $$\hat{K} = K \cdot e(G_1, G_2)^{-s\, r\, \langle \vec{x}, \vec{y} \rangle\, \vec{a}^\top u\, \vec{v}}$$
 
-$s$, $r$ and $\vec{a}^\top u\, \vec{v}$ are non-zero by $\mathsf{Enc}$, $\mathsf{KeyGen}$ and $\mathsf{Setup}$, so $\hat{K} = K$ iff $\langle \vec{x}, \vec{y} \rangle = 0$ in $\mathbb{Z}_q$. Rejection comes from the AEAD, in $\mathsf{Receive}$ (3.5)
+$s$, $r$ and $\vec{a}^\top u\, \vec{v}$ are non-zero by $\mathsf{Enc}$, $\mathsf{KeyGen}$ and $\mathsf{Setup}$, so $\hat{K} = K$ iff $\langle \vec{x}, \vec{y} \rangle = 0$ in $\mathbb{Z}_q$. Rejection comes later, in $\mathsf{Receive}$ (3.5)
 
 **Two changes from the paper,** both examined in `reference/NOTE-2015-409.md`:
 
@@ -185,16 +185,14 @@ Pedersen commitments in $\mathbb{G}_1$ on the bases $G_1$ and $H$. $H$ is a publ
 
 Perfectly hiding; binding under discrete log in $\mathbb{G}_1$
 
-### 2.5 A hash, and an AEAD with private associated data
+### 2.5 Two hashes
 
 - $H_\rho : \mathbb{G}_T \to \mathbb{Z}_q^\times$, treated as a random oracle
-- $\mathsf{KDF}(K) \to \mathsf{key}$, from a point of $\mathbb{G}_T$ to an AEAD key
-- $\mathsf{AEAD.Seal}(\mathsf{key}, \mathsf{ad}, m) \to c$
-- $\mathsf{AEAD.Open}(\mathsf{key}, \mathsf{ad}, c) \to m$ or $\bot$
+- $\mathsf{KDF}(K) \to \mathsf{key}$, from a point of $\mathbb{G}_T$ to a key; also a random oracle
 
-The associated data $\mathsf{ad}$ is never transmitted. The sender and the receiver each compute it. When the sender seals honestly, $\mathsf{AEAD.Open}$ outputs $\bot$ unless the receiver computed the same key and the same $\mathsf{ad}$.
+The scheme is a key encapsulation. A broadcast carries no payload and there is no AEAD. The sender and the members of the addressed subtree end up with the same $\mathsf{key}$, and nobody else does. $K$ itself is never used as a key, because a candidate for it can be checked against the broadcast (5.8).
 
-Nothing here needs more than an ordinary AEAD. An ordinary AEAD does not stop a sender who knows the key from producing one $c$ that opens under two different keys or two different $\mathsf{ad}$; that takes a committing AEAD. So a successful $\mathsf{AEAD.Open}$ is never used as evidence about a sender who may be dishonest. What a member concludes about the sender comes from $\mathsf{Check}$ (3.5, 4.5).
+Both hashes take the bytes of $K$. How an element of $\mathbb{G}_T$ becomes bytes is the one thing in the scheme that pairing libraries disagree about, and section 8 fixes it.
 
 ### 2.6 The sender's proof
 
@@ -202,9 +200,9 @@ A Fiat–Shamir proof over bases that are public in each broadcast, in $\mathbb{
 
 The proof is for a statement
 
-$$\mathsf{stmt} = (\mathsf{pk}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P}, Q_1, \dots, Q_\ell, S, c)$$
+$$\mathsf{stmt} = (\mathsf{pk}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P}, Q_1, \dots, Q_\ell, S)$$
 
-a public key followed by every part of the broadcast except $\mathsf{mpk}'$, $\sigma'$ and $\pi$ itself. The relations proved are (a)–(e) of 3.4, over the bases in $\mathsf{pk}$, and the hash covers all of $\mathsf{stmt}$, which includes the AEAD ciphertext $c$.
+a public key followed by every part of the broadcast except $\mathsf{mpk}'$, $\sigma'$ and $\pi$ itself. The relations proved are (a)–(e) of 3.4, over the bases in $\mathsf{pk}$, and the hash covers all of $\mathsf{stmt}$.
 
 - $\mathsf{Prove}(\mathsf{stmt}, \text{witness}) \to \pi$
 - $\mathsf{Verify}(\mathsf{stmt}, \pi) \to \mathsf{ok}$ or $\bot$
@@ -270,7 +268,7 @@ Every entry is 0 or 1. This is the subtree policy's *counting table* (4.1)
 
 ### 3.3 Broadcast
 
-**$\mathsf{Broadcast}(\mathsf{mpk}, \sigma, \mathsf{sk}, j, m) \to \beta$**, for the sender's issuer's $\mathsf{mpk}$ and its certificate $\sigma$, the sender's key $\mathsf{sk} = (\vec{y}, \vec{K}_0, \vec{K}_1)$, a depth $j$ and a payload $m$
+**$\mathsf{Broadcast}(\mathsf{mpk}, \sigma, \mathsf{sk}, j) \to (\beta, \mathsf{key})$**, for the sender's issuer's $\mathsf{mpk}$ and its certificate $\sigma$, the sender's key $\mathsf{sk} = (\vec{y}, \vec{K}_0, \vec{K}_1)$, and a depth $j$
 
 1. **Encode**
    - $\vec{b} = (y_1, \dots, y_\ell)$
@@ -296,14 +294,12 @@ Every entry is 0 or 1. This is the subtree policy's *counting table* (4.1)
    - $S = \vec{d}_1 \cdot \vec{A}' - \sum_{i \le n} [y_i](\vec{d}_0 \cdot \vec{W}_i')$
    - $\vec{f} = (d_{1,1} + \langle \vec{d}_0, \vec{\mu} \rangle,\; d_{1,2})$
    - $\vec{g} = -\vec{d}_0$
-6. **Seal**
-   - $\mathsf{ad} = (\mathsf{mpk}', \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P}, Q_1, \dots, Q_\ell, S)$
-   - $c = \mathsf{AEAD.Seal}(\mathsf{KDF}(K), \mathsf{ad}, m)$
-7. **Prove**
-   - $\begin{aligned}[t]&\mathsf{stmt} = (\mathsf{mpk'}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S, c)\end{aligned}$
+6. **Prove**
+   - $\begin{aligned}[t]&\mathsf{stmt} = (\mathsf{mpk'}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S)\end{aligned}$
    - $\begin{aligned}[t]&\pi = \mathsf{Prove}\big(\mathsf{stmt},\\ &\qquad (s, \vec{\mu}, b_1, \dots, b_\ell, t_1, \dots, t_\ell, \vec{f}, \vec{g})\big)\end{aligned}$
-8. **Output**
-   - $\begin{aligned}[t]&\beta = (\mathsf{mpk}', \sigma', \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S, \pi, c)\end{aligned}$
+7. **Output**
+   - $\begin{aligned}[t]&\beta = (\mathsf{mpk}', \sigma', \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S, \pi)\end{aligned}$
+   - $\mathsf{key} = \mathsf{KDF}(K)$
 
 What the steps produce:
 
@@ -311,8 +307,7 @@ What the steps produce:
 - **Step 3.** $\mathsf{mpk}' = [\rho]\mathsf{mpk}$. From here on a prime on $\vec{A}$, $\vec{U}$, $\vec{W}_i$ or $T$ denotes the component of $\mathsf{mpk}'$
 - **Step 4.** $\mathsf{ct}$ is the output of $\mathsf{Enc}(\mathsf{mpk}', \vec{x}; s)$, and equally of $\mathsf{Enc}(\mathsf{mpk}, \vec{x}; z)$, so its derived point is the $K$ of step 2
 - **Step 5.** $\vec{P}$ is one commitment to all the id bits, a pair in $\mathbb{G}_2^2$. Each $Q_i$ is $\mathsf{Commit}(b_i; t_i)$, in $\mathbb{G}_1$. $S$ is one element of $\mathbb{G}_2$, and $\vec{f}$, $\vec{g}$ are its representation, used by statement (c)
-- **Step 6.** $\mathsf{ad}$ is not sent
-- **Step 7.** $\mathsf{stmt}$ is $\mathsf{ad}$ followed by $c$
+- **Step 7.** $\beta$ goes to the arbitrator. $\mathsf{key}$ stays with the sender, and is what the members of the addressed subtree will derive
 
 The bits are committed twice because they are used twice. The check (V2) and statement (d) need them in $\mathbb{G}_2$ against the bases $\vec{W}_i'$, but only ever as a sum. The per-bit statements (e) need one commitment per bit, but not on any particular base, so those sit in $\mathbb{G}_1$ at half the size. Statement (b) ties the two together.
 
@@ -324,7 +319,7 @@ Two parties check a broadcast: the arbitrator, and every member who can read it 
 
 1. **(V0)** If $C_{0,1}$ is the identity: output $\bot$
 2. **(V2)** If $e(\vec{K}_1', \vec{A}') \ne e(G_1, T' + S) \cdot e\big(\vec{K}_0',\; \vec{W}_n' + \vec{P}\big)$: output $\bot$
-3. $\begin{aligned}[t]&\mathsf{stmt} = (\mathsf{pk}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S, c)\end{aligned}$
+3. $\begin{aligned}[t]&\mathsf{stmt} = (\mathsf{pk}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P},\\ &\qquad Q_1, \dots, Q_\ell, S)\end{aligned}$
 4. **(V3)** If $\mathsf{Verify}(\mathsf{stmt}, \pi) = \bot$: output $\bot$
 5. Output $\mathsf{ok}$
 
@@ -364,31 +359,29 @@ Notes on the statements:
 
 ### 3.5 Receive, and check
 
-**$\mathsf{Receive}(\mathsf{mpk}, \mathsf{sk}, \beta) \to m$ or $\bot$**, for the member's own issuer's $\mathsf{mpk}$ and their key $\mathsf{sk}$
+**$\mathsf{Receive}(\mathsf{mpk}, \mathsf{sk}, \beta) \to \mathsf{key}$ or $\bot$**, for the member's own issuer's $\mathsf{mpk}$ and their key $\mathsf{sk}$
 
 1. **Trial-decrypt**
    - $\hat{K} = \mathsf{Dec}(\mathsf{sk}, \mathsf{ct})$
-2. **Recompute the public key**
+2. **Is it for me?**
    - $\rho = H_\rho(\hat{K})$
+   - If $[\rho]A_1 \ne A_1'$: output $\bot$
+3. **Recompute the public key**
    - $\mathsf{pk} = [\rho]\mathsf{mpk}$
-3. **Open**
-   - $\mathsf{ad} = (\mathsf{pk}, \mathsf{ct}, \vec{K}_0', \vec{K}_1', \vec{P}, Q_1, \dots, Q_\ell, S)$
-   - $m = \mathsf{AEAD.Open}(\mathsf{KDF}(\hat{K}), \mathsf{ad}, c)$
-   - If $m = \bot$: output $\bot$
 4. **Check**
    - If $\mathsf{Check}(\mathsf{pk}, \beta) = \bot$: output $\bot$
 5. **Output**
-   - $m$
+   - $\mathsf{key} = \mathsf{KDF}(\hat{K})$
 
 What the steps mean:
 
-- **Steps 1 to 3** run on every broadcast, whether or not it is for the member. Step 2 is the expensive one: $\mathsf{pk}$ is part of $\mathsf{ad}$, so all $2\ell + 7$ of its elements are computed before the member knows whether the AEAD will open (3.6)
-- **Step 3**, for a broadcast that was sealed honestly, succeeds only if it is addressed to the member *and* was sealed under exactly $\mathsf{pk}$. A $\bot$ here does not say which of the two went wrong
+- **Steps 1 and 2** run on every broadcast, whether or not it is for the member. $A_1$ is the first element of the member's own issuer's key, and $A_1'$ the first element of the $\mathsf{mpk}'$ in $\beta$. The test costs one exponentiation in $\mathbb{G}_2$ and passes only if the member derived the sender's $K$ *and* the broadcast was made under their issuer's $\vec{A}$. A $\bot$ here does not say which of the two went wrong
+- **Step 2 is only a filter.** It is the one place a member reads anything from $\mathsf{mpk}'$, and nothing is concluded from it. Whoever alters $A_1'$ in transit turns a hit into a miss, which dropping the broadcast would also do
 - **Step 4** runs the same $\mathsf{Check}$ as the arbitrator, against the member's own $\mathsf{pk}$. This is the step that ties the broadcast to the member's issuer: $\mathsf{pk}$ is in that issuer's class by construction, it is the first entry of the statement the member verifies, and a proof made over any other public key does not verify (2.6)
-- The member never reads $\mathsf{mpk}'$ or $\sigma'$ from $\beta$, and does not run (V1)
+- The member does not use the rest of $\mathsf{mpk}'$ or $\sigma'$, and does not run (V1)
 - (V0) can be run before step 1 to save the pairings
 
-**What each step establishes.** Supplying $\mathsf{pk}$ as associated data is the same as comparing the $\mathsf{mpk}'$ on the wire with an expected value, with the expected value coming from the member's own computation. For an honest sender that comparison is exact, and it rejects a broadcast made under another key without running $\mathsf{Check}$. Against a sender who knows the AEAD key and may have built $c$ to open under more than one context, step 3 on its own says only that $c$ opens under this key and this $\mathsf{ad}$ (2.5). The member's guarantee about the sender is therefore taken from step 4 alone, and holds whatever the AEAD does. With the AEAD replaced by one that opens anything, an honest broadcast is still accepted by exactly the members of its subtree, and the broadcast of 5.7 by nobody (`review/feedback_checks.py`).
+**What each step establishes.** The member's guarantee about the sender is taken from step 4 alone. With step 2 skipped altogether, $\mathsf{Check}$ against the member's own $[H_\rho(\hat{K})]\mathsf{mpk}$ still accepts an honest broadcast for exactly the members of its subtree, and the broadcast of 5.7 for nobody (`review/feedback_checks.py`). So the filter can be wrong in only one direction that matters, a miss, and it exists to make a miss cheap.
 
 The reason the member uses their own $\mathsf{pk}$ at all is in 5.7: the arbitrator's certificate tells a member nothing about their own issuer.
 
@@ -399,12 +392,12 @@ The reason the member uses their own $\mathsf{pk}$ at all is in 5.7: the arbitra
 | Broadcast before $\pi$ | $4\ell + 16$ elements of $\mathbb{G}_2$ and $\ell + 5$ of $\mathbb{G}_1$. In $\mathbb{G}_2$: $\mathsf{mpk}'$ is $2\ell + 7$, the ciphertext $2\ell + 4$, and $\sigma'$, $\vec{P}$, $S$ are 5 |
 | $\pi$ | $O(\ell)$ scalars |
 | Arbitrator | $2\ell + 15$ pairings, plus $O(\ell)$ exponentiations in each of $\mathbb{G}_1$ and $\mathbb{G}_2$ for $\pi$ |
-| Receiver, every broadcast | 4 pairings and a sum over the ciphertext for $\mathsf{Dec}$, then $2\ell + 7$ exponentiations in $\mathbb{G}_2$ for $\mathsf{pk}$, which $\mathsf{AEAD.Open}$ needs as associated data |
-| Receiver, each broadcast they can read | 5 pairings for (V2), and $\pi$ |
+| Receiver, every broadcast | 4 pairings and a sum over the ciphertext for $\mathsf{Dec}$, then 1 exponentiation in $\mathbb{G}_2$ for the test against $A_1'$ |
+| Receiver, each broadcast they can read | $2\ell + 6$ more exponentiations in $\mathbb{G}_2$ for $\mathsf{pk}$, 5 pairings for (V2), and $\pi$ |
 | Issuer, per key | 4 exponentiations in $\mathbb{G}_1$ |
 | Issuer, setup | $2\ell + 7$ exponentiations in $\mathbb{G}_2$, once |
 
-The receiver's exponentiations are paid on misses as well as hits, because $\mathsf{Receive}$ as written computes $\mathsf{pk}$ before it opens. On a hub where most broadcasts are for someone else, that is the larger part of a member's work.
+A miss costs a member 4 pairings and one exponentiation, whatever $\ell$ is. The rest of $\mathsf{pk}$ is computed only for broadcasts that pass the test. On a hub where most broadcasts are for someone else, that is what keeps a member's work down.
 
 Every exponent of the base layer is a pair, so the public key and the ciphertext are each twice the length of v1's. That is inherent to this framework under SXDH. The bit commitments cost one element of $\mathbb{G}_1$ per bit, which is what brings the whole broadcast down to about 1.5 times v1. Section 6.9 has the byte counts and the alternatives.
 
@@ -415,7 +408,7 @@ Every exponent of the base layer is a pair, so the public key and the ciphertext
 | Claim | Rests on | Who argues it |
 |------------------------|--------------------------------------------|----------------------------|
 | 4.2 Sender anonymity | Nothing computational, given that $\pi$ is zero-knowledge | Us; a counting argument |
-| 4.3 Hidden target, payload confidentiality | SXDH. For the payload, also random oracles for $H_\rho$ and $\mathsf{KDF}$, and the AEAD | The proof in [@CGW15], if the two changes of 2.1 hold up |
+| 4.3 Hidden target, key secrecy | SXDH. For the key, also random oracles for $H_\rho$ and $\mathsf{KDF}$ | The proof in [@CGW15], if the two changes of 2.1 hold up |
 | 4.4 Issuer hiding | DDH in $\mathbb{G}_2$; payload hiding of [@CGW15] and a random oracle, because $\rho$ is derived | Us; the only place DDH is argued directly |
 | 4.5 Restriction soundness | Discrete log in $\mathbb{G}_1$ for the bit commitments, payload hiding of [@CGW15], an issuer that uses fresh randomness per key and issues only bit vectors, simulation-extractability of $\pi$. For the arbitrator's view only, certificate unforgeability | Us; least complete |
 
@@ -425,7 +418,7 @@ For every sender, every choice of pinned bits and every receiver:
 
 - $\mathsf{ArbCheck}$ outputs $\mathsf{ok}$ exactly when the pinned bits are a prefix
 - $\mathsf{Dec}$ outputs the sender's $K$ exactly when the receiver agrees with the sender on every pinned bit
-- $\mathsf{Receive}$ outputs the payload exactly when both hold, and $\bot$ otherwise
+- $\mathsf{Receive}$ outputs the sender's $\mathsf{key}$ exactly when both hold, and $\bot$ otherwise
 
 Model-checked at 2, 3 and 4 id bits: 16, 64 and 256 broadcasts.
 
@@ -454,7 +447,7 @@ A sender who wants someone outside the target to read has to make the count nega
 - A count that wraps round
 - A receiver key that is not bits
 
-The first three are rejected in `tests/test_flow.py`. A key that is not bits is shown there too: it gives its holder no further targets, because pinned positions force the committed value to be 0 or 1 and (d) fixes the constant, but one such key reads the broadcasts addressed to three different members.
+The first three are rejected in `tests/test_scheme.py`. A key that is not bits is shown there too: it gives its holder no further targets, because pinned positions force the committed value to be 0 or 1 and (d) fixes the constant, but one such key reads the broadcasts addressed to three different members.
 
 **A policy supplies a table.** The lemma does not depend on the subtree rule. Any block of coordinates with its own menu of choices can be appended to the vector, and the lemma holds for the longer vector, as long as every entry of the block's table is 0 or 1. A sum of counts is zero only if each count is, so blocks combine as AND. Key coordinates are bits in every policy here. That is a deliberate restriction: it makes a policy's obligation a finite table that can be checked by enumeration. 6.1 and 6.2 give their tables.
 
@@ -474,14 +467,14 @@ A block in which the sender chooses coefficients freely has no such table. It wo
 
 **Gap.** Depends on $\pi$ being written as a zero-knowledge proof for exactly the statements of 3.4.
 
-### 4.3 Hidden target, payload confidentiality, and the derived point
+### 4.3 Hidden target, key secrecy, and the derived point
 
 Three questions with three different answers. In all of them the adversary holds any set of keys from the issuer, as long as none of them can decrypt the broadcasts in question.
 
 **Claims.**
 
-- *Hidden target.* Broadcasts of one payload to two candidate subtrees cannot be told apart, when none of the adversary's keys is in either subtree
-- *Payload confidentiality.* Broadcasts of two payloads of equal length to one subtree cannot be told apart, when none of the adversary's keys is in it
+- *Hidden target.* Broadcasts to two candidate subtrees cannot be told apart, when none of the adversary's keys is in either subtree
+- *Key secrecy.* The $\mathsf{key}$ of a broadcast cannot be told from a random key, when none of the adversary's keys is in its subtree
 - *The derived point.* The adversary cannot compute $K$. Nothing stronger is claimed, and nothing stronger is true: $K$ can be told from a random point by anyone who has $\mathsf{mpk}$, by testing a candidate $K^\star$ against the wire with $[H_\rho(K^\star)]A_1 = A_1'$. The real $K$ passes and any other point fails except with negligible probability (5.8)
 
 **Sketch.**
@@ -496,8 +489,7 @@ Three questions with three different answers. In all of them the adversary holds
 2. *Hidden target.* Play the attribute-hiding game of [@CGW15] (its section 7.1) with the two target vectors, and with the identity of $\mathbb{G}_T$ as the message in both worlds. The challenger returns a ciphertext $\mathsf{ct}$ under $\mathsf{mpk}$ for one of the two vectors, and the message masked by the derived point, which is $K$ itself. The reduction then does what a sender does, and uses step 1 for the rest
    - $\rho = H_\rho(K)$
    - $(\mathsf{mpk}', \sigma') = \mathsf{Sig.Adapt}(\mathsf{mpk}, \sigma, \rho)$
-   - $c = \mathsf{AEAD.Seal}(\mathsf{KDF}(K), \mathsf{ad}, m)$
-3. *Payload confidentiality.* The same game with one target vector and two messages: the identity, and a uniform point $R$ of $\mathbb{G}_T$. The challenger returns $\mathsf{ct}$ and a point $K^\star$ that is $K$ or $K \cdot R$. The reduction builds the broadcast from $K^\star$ as in step 2, sealing one of the two payloads. With $K^\star = K$ that is a real broadcast. With $K^\star = K \cdot R$, $\rho$ and the AEAD key come from a point that is independent of $\mathsf{ct}$; with $H_\rho$ and $\mathsf{KDF}$ as random oracles the AEAD key is then uniform and independent of everything else in the view unless the adversary queries $K^\star$, which it can only guess, and the AEAD hides which payload was sealed
+3. *Key secrecy.* The same game with one target vector and two messages: the identity, and a uniform point $R$ of $\mathbb{G}_T$. The challenger returns $\mathsf{ct}$ and a point $K^\star$ that is $K$ or $K \cdot R$. The reduction builds the broadcast from $K^\star$ as in step 2 and gives the adversary $\mathsf{KDF}(K^\star)$ as its key. With $K^\star = K$ that is a real broadcast with its real key. With $K^\star = K \cdot R$, $\rho$ and the key both come from a point that is independent of $\mathsf{ct}$. With $H_\rho$ and $\mathsf{KDF}$ as random oracles, and as long as the adversary queries neither $K$ nor $K \cdot R$, that is distributed as a real broadcast next to an independent random key: in both, $\rho$ is a uniform scalar unrelated to the rest of the view. It can only guess $K \cdot R$, and querying $K$ is step 4
 4. *The derived point.* An adversary that computes $K$ tells $K$ from $K \cdot R$ in step 3
 5. *Invoke [@CGW15].* Adaptive security and weak attribute hiding, for any number of keys
 
@@ -532,7 +524,7 @@ Pooled keys do not help: that is part of what the paper proves.
 
 **Claim.** An adversary holds keys from an honest issuer and has seen honest broadcasts of its choosing. It outputs a broadcast the arbitrator accepts, with $\mathsf{mpk}'$ in that issuer's class, whose statement $\mathsf{stmt}$ (2.6) is not the statement of any honest broadcast it has seen. Then the ciphertext encodes, as in 3.2, a subtree at some depth on the path of an id $\vec{b}$ for which the adversary holds a key.
 
-**Why a fresh statement.** Without that condition the claim fails for a trivial reason: a party with no key can forward an honest broadcast, and forwarding is what the hub is for. Freshness cannot be over the bytes of $\beta$, because anyone can re-randomise $\sigma'$ and it is outside the proof. It is over $\mathsf{stmt}$, which is exactly what the proof's hash covers. An honest broadcast with a new $\sigma'$ has the same statement and does not count. Any other change, to $\mathsf{mpk}'$, the ciphertext, the blinded key or $c$, gives a new statement, and the claim is that a proof for it takes a key (5.9)
+**Why a fresh statement.** Without that condition the claim fails for a trivial reason: a party with no key can forward an honest broadcast, and forwarding is what the hub is for. Freshness cannot be over the bytes of $\beta$, because anyone can re-randomise $\sigma'$ and it is outside the proof. It is over $\mathsf{stmt}$, which is exactly what the proof's hash covers. An honest broadcast with a new $\sigma'$ has the same statement and does not count. Any other change, to $\mathsf{mpk}'$, the ciphertext or the blinded key, gives a new statement, and the claim is that a proof for it takes a key (5.9)
 
 **Sketch.**
 
@@ -555,9 +547,9 @@ Pooled keys do not help: that is part of what the paper proves.
 - Hiding proofs simulate senders, so extraction in step 2 happens next to simulated proofs. That needs simulation-extractability of the OR-composed proof, and it is what makes "fresh statement" the right condition: the extractor works on any accepted statement that no simulated proof was made for
 - The game is not written out: which honest broadcasts the adversary may ask for, and the comparison of its output against their statements
 
-**For a member, without trusting the arbitrator.** The claim above is the arbitrator's view, and step 1 is only as good as the arbitrator. A member replaces step 1 by their own computation: they check against $\mathsf{pk} = [\rho]\mathsf{mpk}$, which is in their issuer's class by construction. Steps 2 to 5 then run unchanged with $\mathsf{pk}$ in place of $\mathsf{mpk}'$. What a member concludes from an accepted broadcast: the sender holds a key from the member's own issuer, and the target is a subtree on that sender's path. An arbitrator colluding with a sender cannot change that (`tests/test_flow.py`, the colluding-arbitrator test). The conclusion uses $\mathsf{Check}$ only and asks nothing of the AEAD (3.5). Freshness is as above, over the statement with $\mathsf{pk}$ in first place.
+**For a member, without trusting the arbitrator.** The claim above is the arbitrator's view, and step 1 is only as good as the arbitrator. A member replaces step 1 by their own computation: they check against $\mathsf{pk} = [\rho]\mathsf{mpk}$, which is in their issuer's class by construction. Steps 2 to 5 then run unchanged with $\mathsf{pk}$ in place of $\mathsf{mpk}'$. What a member concludes from an accepted broadcast: the sender holds a key from the member's own issuer, and the target is a subtree on that sender's path. An arbitrator colluding with a sender cannot change that (`tests/test_scheme.py`, the colluding-arbitrator test). The conclusion uses $\mathsf{Check}$ only; the test in step 2 of $\mathsf{Receive}$ is a filter (3.5). Freshness is as above, over the statement with $\mathsf{pk}$ in first place.
 
-What $\mathsf{Check}$ does not tell a member is that they are in the target. That comes from $\mathsf{AEAD.Open}$ succeeding under $\mathsf{KDF}(\hat{K})$. For a member outside the target, $\hat{K}$ is a point the sender cannot compute without that member's key or the master secret, so the sender can neither seal under it nor prove over the $\mathsf{pk}$ derived from it. Argued only.
+What tells a member that they are in the target is which $\mathsf{pk}$ they check against: it is derived from their own $\hat{K}$. For a member outside the target, $\hat{K}$ is a point the sender cannot compute without that member's key or the master secret. So the sender cannot have proved over the $\mathsf{pk}$ derived from it, and neither the test of step 2 nor $\mathsf{Check}$ passes. Argued only.
 
 ## 5. Points of care
 
@@ -575,7 +567,7 @@ In v1 the last coordinate was free and the sender was a recipient by constructio
 
 ### 5.4 $S$
 
-(V2) alone is satisfiable by anyone. Statement (c) is load-bearing (`tests/test_flow.py`, `test_forged_S`). It has to be a proof of knowledge of $\vec{f}$ and $\vec{g}$: in a cyclic group every element is in the span of any base, so as a bare statement it says nothing.
+(V2) alone is satisfiable by anyone. Statement (c) is load-bearing (`tests/test_scheme.py`, `test_forged_S`). It has to be a proof of knowledge of $\vec{f}$ and $\vec{g}$: in a cyclic group every element is in the span of any base, so as a bare statement it says nothing.
 
 The issuer, knowing $\vec{k}$, can satisfy it without a member key. That is no extra power: the issuer can make itself any key.
 
@@ -584,7 +576,7 @@ The issuer, knowing $\vec{k}$, can satisfy it without a member key. That is no e
 - Identity components in $\mathsf{mpk}'$ make everything trivial; the non-identity checks in (V1) rule them out. They also guarantee that $A_1'$ is a generator, which 4.2 uses
 - $H$ must have no known discrete log relative to $G_1$ and no relation to any public key. If a sender knew $\log H$ they could open a $Q_i$ either way and pin a bit to a neighbour's value
 - $r = 0$ in a key makes that key decrypt every target, and $\vec{a}^\top u\, \vec{v} = 0$ in an issuer's secrets does the same for all of its keys, with no identity element anywhere in $\mathsf{mpk}$. $\mathsf{KeyGen}$ and $\mathsf{Setup}$ exclude them, and step 2 of $\mathsf{KeyVerify}$ lets a member confirm both (2.1, 2.2)
-- $s = 0$ is the counterpart of a problem v1 had with its blinding scalar. Every ciphertext element is then the identity, all three branches of (e) hold at once so any target can be claimed, and $K$ is the identity, so anyone opens the payload with no key. (V0) rules it out; given (a) and $A_1' \ne 0$ it is equivalent to $s \ne 0$. An earlier version of this draft missed it (`review/stmt_subtree_attacks.py`)
+- $s = 0$ is the counterpart of a problem v1 had with its blinding scalar. Every ciphertext element is then the identity, all three branches of (e) hold at once so any target can be claimed, and $K$ is the identity, so everyone has the encapsulated key. (V0) rules it out; given (a) and $A_1' \ne 0$ it is equivalent to $s \ne 0$. An earlier version of this draft missed it (`review/stmt_subtree_attacks.py`)
 
 ### 5.6 Zero knowledge and extraction in one game
 
@@ -594,14 +586,14 @@ As in v1, soundness has to extract from the adversary's proof while honest sende
 
 A member who ran $\mathsf{ArbCheck}$ exactly as the arbitrator does could be fooled by an arbitrator colluding with one member. The arbitrator signs a doctored key in which each $\vec{W}_i$ is shifted by $[\delta_i]\vec{U}$, with $\vec{\delta}$ chosen orthogonal to the colluder's key vector. The colluder's real key still satisfies (KeyEq) against it, and every statement holds for a subtree on the colluder's path. Under the real public key, though, the same ciphertext encodes $\vec{x} + \vec{\delta}$. In the model, member $(0,0)$ claims the whole group and reaches exactly $(0,0)$ and $(1,1)$
 
-The certificate says "the arbitrator approved this key". It does not say "this is your issuer's key", and a member cannot test that from the wire, since proportionality of two vectors in $\mathbb{G}_2$ is a DDH question. Hence 3.5: the member recomputes $[\rho]\mathsf{mpk}$ and uses their own copy throughout. Against the doctored key the AEAD fails to open. If the colluder seals under the honest $[\rho]\mathsf{mpk}$ instead, or builds $c$ so that it opens either way, $\mathsf{Check}$ against the member's own $\mathsf{pk}$ fails, because every statement was proved over the doctored key (`tests/test_flow.py`; the attack alone is `review/malicious_arbitrator.py`; with an AEAD that opens anything, `review/feedback_checks.py`).
+The certificate says "the arbitrator approved this key". It does not say "this is your issuer's key", and a member cannot test that from the wire, since proportionality of two vectors in $\mathbb{G}_2$ is a DDH question. Hence 3.5: the member recomputes $[\rho]\mathsf{mpk}$ and uses their own copy throughout. The doctored key keeps the issuer's own $\vec{A}$, so the members the attack reaches pass the test in step 2 of $\mathsf{Receive}$. Their $\mathsf{Check}$, against their own $\mathsf{pk}$, then fails, because every statement was proved over the doctored key (`tests/test_scheme.py`; the attack alone is `review/malicious_arbitrator.py`; with the test of step 2 skipped, `review/feedback_checks.py`).
 
 ### 5.8 The derived point can be checked
 
 The wire carries $A_1' = [H_\rho(K)]A_1$, so anyone who has $\mathsf{mpk}$ can test a candidate for $K$ (`review/feedback_checks.py`). Two consequences:
 
 - $K$ is never used directly. It goes through $H_\rho$ and $\mathsf{KDF}$ only, and 4.3 claims that $K$ cannot be computed, not that it looks random
-- A recipient who passes $K$ to someone holding $\mathsf{mpk}$ gives them a way to open that one broadcast which they can verify. It says nothing about any other broadcast and nothing about the recipient's key
+- A recipient who passes $K$ to someone holding $\mathsf{mpk}$ gives them the key of that one broadcast, in a form they can verify. It says nothing about any other broadcast and nothing about the recipient's key
 
 ### 5.9 Forwarding and replay
 
@@ -615,10 +607,18 @@ $$\hat{K} = K \cdot E^{-t} \qquad E = e(\vec{K}_0, [s]\vec{U}')$$
 
 In the first design the mismatch landed on a public base, so a receiver at distance $t$ could strip it by guessing $t$. Here $E$ contains the receiver's own hidden $r$, and forming it takes $[s]\vec{U}'$, which nobody but the sender has. A receiver outside the target learns nothing from $\hat{K}$, not even $t$ (4.3), and two of them cannot pool, because each has a different $E$.
 
-The sender does know $s$. If they publish the pair $[s]\vec{U}'$, every member of the issuer can compute their own $E$ and recover $K$ by trying $t = 0, \dots, \ell$, recognising the right one with the AEAD or the test of 5.8 (`tests/test_flow.py`, `OutOfBandHint`).
+The sender does know $s$. If they publish the pair $[s]\vec{U}'$, every member of the issuer can compute their own $E$ and recover $K$ by trying $t = 0, \dots, \ell$, recognising the right one with the test of 5.8 (`tests/test_scheme.py`, `OutOfBandHint`).
 
-- For the subtree policy this gives a sender nothing. Depth 0 already addresses the whole group, and a sender can always pass a payload on
+- For the subtree policy this gives a sender nothing. Depth 0 already addresses the whole group, and a sender can always pass the key on
 - For policies that limit how widely a member may broadcast (6.1, 6.3) it is a way round the limit. It costs one pair in $\mathbb{G}_2$ per broadcast, reveals nothing about the sender's key, and opens the broadcast to members of the issuer only. It does not pass the arbitrator, so it needs a channel of its own. Those policies limit what the hub will carry, not what a sender can leak
+
+### 5.11 What a key encapsulation does not bind
+
+The scheme delivers a key and says nothing about what is sent under it. Every member of the addressed subtree holds the key, so any of them can replace what travels with a broadcast.
+
+- Against the subtree policy this gives them nothing: each of them could have made a broadcast of their own to the same subtree
+- It matters once broadcasts are rate limited (6.6). A limit on broadcasts is not a limit on what is sent under one
+- An application that needs the sender's proof to cover its payload puts a hash of the payload into $\mathsf{stmt}$. That costs nothing on the wire, since a receiver recomputes the hash
 
 \newpage
 
@@ -709,7 +709,7 @@ For any of them the generic sender statement is (d), "I am a recipient". Shape r
 
 The ciphertext grows with the number of coordinates because the target is hidden inside it; no encoding avoids that (`reference/NOTE-literature.md`). Two things shrink what travels without touching the scheme:
 
-- The hub need not forward $\mathsf{mpk}'$ and $\sigma'$ to members. Members compute $[\rho]\mathsf{mpk}$ themselves and do not check the certificate (3.5). What members receive is then $2\ell + 7$ elements of $\mathbb{G}_2$ and $\ell + 4$ of $\mathbb{G}_1$. For this the hash inside $\pi$ must cover $\mathsf{mpk}'$, which members can recompute, but not $\sigma'$. Everything else has to reach members, because they run the checks
+- The hub need not forward $\sigma'$ or most of $\mathsf{mpk}'$ to members. A member reads one element, $A_1'$, for the test in step 2 of $\mathsf{Receive}$, computes $[\rho]\mathsf{mpk}$ themselves and does not check the certificate (3.5). What members receive is then $2\ell + 8$ elements of $\mathbb{G}_2$ and $\ell + 4$ of $\mathbb{G}_1$. For this the hash inside $\pi$ must cover $\mathsf{mpk}'$, which members can recompute, but not $\sigma'$. Everything else has to reach members, because they run the checks
 - If issuer hiding is not needed for some deployment, $\mathsf{mpk}'$ and the certificate drop out of the broadcast altogether
 
 **Why the ciphertext is in $\mathbb{G}_2$.** Decryption pairs every ciphertext element with a key element. An issuer limited to $\mathbb{G}_1$ produces both key parts in $\mathbb{G}_1$, so the whole ciphertext is in $\mathbb{G}_2$, and the public key with it, because the sender builds one from the other. On BN254 an element of $\mathbb{G}_2$ is twice the size of one of $\mathbb{G}_1$
@@ -745,7 +745,7 @@ and then $\sum_j [\lambda_j] \hat{K}^{(j)}$ is the derived point. By counting eq
 | v1 | $3\ell + 11$ in $\mathbb{G}_2$, 3 in $\mathbb{G}_1$ | $192\ell + 800$ |
 | Section 3 with one commitment per bit in $\mathbb{G}_2$ | $6\ell + 14$ in $\mathbb{G}_2$, 5 in $\mathbb{G}_1$ | $384\ell + 1056$ |
 | Section 3, sender to arbitrator | $4\ell + 16$ in $\mathbb{G}_2$, $\ell + 5$ in $\mathbb{G}_1$ | $288\ell + 1184$ |
-| Section 3, arbitrator to members | $2\ell + 7$ in $\mathbb{G}_2$, $\ell + 4$ in $\mathbb{G}_1$ | $160\ell + 576$ |
+| Section 3, arbitrator to members | $2\ell + 8$ in $\mathbb{G}_2$, $\ell + 4$ in $\mathbb{G}_1$ | $160\ell + 640$ |
 | B, keys in $\mathbb{G}_2$ | about $5\ell + 16$ in $\mathbb{G}_1$, 5 in $\mathbb{G}_2$ | about $160\ell + 830$ |
 | C, scalar keys | about $5\ell + 13$ in $\mathbb{G}_1$, 1 in $\mathbb{G}_2$ | about $160\ell + 480$ |
 
@@ -764,8 +764,103 @@ The counts for B and C are estimates of how the rest of the flow would re-form; 
 5. An arbitrator with a maliciously generated signing key, for issuer hiding. Restriction soundness no longer depends on the arbitrator (3.5, 5.7)
 6. Overlap with access control encryption [@DHO16] and matchmaking encryption [@AFNV18], neither of which is in `papers/`
 7. One $\ell$ for all issuers, fixed by the certificate length
-8. The oracle arguments for deriving $\rho$ and the AEAD key from $K$, written out: 4.3 step 3 and the gap in 4.4. Hidden target (4.3 step 2) needs none
+8. The oracle arguments for deriving $\rho$ and the key from $K$, written out: 4.3 step 3 and the gap in 4.4. Hidden target (4.3 step 2) needs none
 9. The game for 4.5 written out, with the oracle for honest broadcasts and freshness over $\mathsf{stmt}$
+10. The canonical encoding of 8.3 checked against arkworks itself, and the same exercise for a second curve
+
+## 8. Instantiation: the one value that depends on the library
+
+Sections 2 to 5 describe the scheme over any Type-3 pairing. This section is about what an implementation has to fix beyond that. It comes down to one value, and it has to be settled curve by curve.
+
+The letters $p$, $\chi$, $c$, $\iota$, $\theta$, $\zeta$ and $\varpi$ are local to this section.
+
+### 8.1 What a pairing library is free to choose
+
+Every check in the scheme is an equation between products of pairings, or an equation in $\mathbb{G}_1$ or $\mathbb{G}_2$: (KeyEq), the two equations of $\mathsf{Sig.Verify}$, (V2), and the relations behind $\pi$. A pairing-product equation says that some element of $\mathbb{G}_T$ is the identity. Two things leave such a statement unchanged, and libraries use both freedoms.
+
+- **The representation of the field.** $\mathbb{G}_T$ sits inside $\mathbb{F}_{p^{12}}$, where $p$ is the prime of the curve's base field. The same element has different coefficients in different bases
+- **The exponent.** Replacing $e$ by $e^c$, for a constant $c$ prime to $q$, keeps bilinearity and every product equation. The final exponentiation is the expensive half of a pairing, and the fast algorithms for it compute a multiple of the exact exponent
+
+So two correct libraries can return different bytes for $e(G_1, G_2)$, and neither is wrong. It is also why the pairing interfaces that have been standardised, Ethereum's precompiles among them, only answer "is this product the identity" and never output an element of $\mathbb{G}_T$.
+
+### 8.2 Where the scheme depends on it
+
+In one place. The derived point $K$ is turned into bytes, and the bytes go into $H_\rho$ and $\mathsf{KDF}$ (2.5). $\rho$ decides $\mathsf{mpk}'$ and everything built on it, and $\mathsf{key}$ is what the scheme outputs. A sender and a receiver whose libraries disagree about $K$ do not interoperate at all: the test in step 2 of $\mathsf{Receive}$ fails on every broadcast.
+
+Nothing else is affected. Every other value is compared inside a group, never serialised and hashed.
+
+A suite, meaning a concrete choice of curve and hashes, therefore has to fix three things about $\mathbb{G}_T$:
+
+1. Which pairing, including its exact final exponent
+2. The basis of $\mathbb{F}_{p^{12}}$
+3. The order of the coefficients, and the byte order of each
+
+Each of the three is a convention of that curve's implementations, which is why this is done per curve.
+
+### 8.3 BN254
+
+The curve of Ethereum's precompiles, also called alt_bn128. It has one parameter, $\chi = 4965661367192848881$:
+
+- $p = 36\chi^4 + 36\chi^3 + 24\chi^2 + 6\chi + 1$, the prime of the base field
+- $q = 36\chi^4 + 36\chi^3 + 18\chi^2 + 6\chi + 1$, the order of the groups
+
+**Field.** The tower
+
+- $\mathbb{F}_{p^2} = \mathbb{F}_p[\iota] / (\iota^2 + 1)$
+- $\mathbb{F}_{p^6} = \mathbb{F}_{p^2}[\theta] / (\theta^3 - (9 + \iota))$
+- $\mathbb{F}_{p^{12}} = \mathbb{F}_{p^6}[\zeta] / (\zeta^2 - \theta)$
+
+**Pairing.** Write $e^\circ$ for the reduced optimal ate pairing: the Miller function raised to exactly $(p^{12} - 1)/q$. The canonical pairing is
+
+$$e = (e^\circ)^c \qquad c = 2\chi\,(6\chi^2 + 3\chi + 1)$$
+
+That is what the final exponentiation of [@FKR11] computes. $c$ has 190 bits and is prime to $q$.
+
+**Encoding.** An element of $\mathbb{F}_{p^{12}}$ is
+
+$$\sum_{k \in \{0,1\}} \sum_{j \in \{0,1,2\}} (a_{k,j} + b_{k,j}\,\iota)\; \theta^j \zeta^k$$
+
+Its encoding is 384 bytes: the twelve coefficients in the order $a_{0,0}, b_{0,0}, a_{0,1}, b_{0,1}, a_{0,2}, b_{0,2}, a_{1,0}, b_{1,0}, \dots, b_{1,2}$, each as 32 bytes, least significant byte first. This is how arkworks serialises what its own pairing returns.
+
+**Three libraries.**
+
+| Library | Field | Exponent | To reach the canonical form |
+|--------------------|------------------------------|--------------------|------------------------------------|
+| arkworks, `ark-bn254` | The tower | $c \cdot (p^{12} - 1)/q$ | Nothing |
+| mcl, curve `BN_SNARK1` | The tower | $c \cdot (p^{12} - 1)/q$ | The byte order |
+| `py_ecc` | $\mathbb{F}_p[\varpi] / (\varpi^{12} - 18\varpi^6 + 82)$ | $(p^{12} - 1)/q$ | A change of basis, and raising to $c$ |
+
+`py_ecc` is the outlier in both respects. Its change of basis: $\varpi^6 = 9 + \iota$, and $\varpi^i = \theta^j \zeta^k$ for $i = 2j + k < 6$, so an element $\sum_{i < 12} a_i\, \varpi^i$ has
+
+- $a_{k,j} = a_i + 9\,a_{i+6}$
+- $b_{k,j} = a_{i+6}$
+
+**Cost.** The change of basis is six multiplications by 9 and six additions, under 2 microseconds. Raising to $c$ took `py_ecc` 8 milliseconds, against about 200 for one of its pairings. In the other direction, raising to $c^{-1} \bmod q$ took mcl 0.10 milliseconds against 0.30 for a pairing. Either way it is paid on one element per broadcast.
+
+**Test vector.** With $G_1 = (1, 2)$ and Ethereum's generator of $\mathbb{G}_2$, the encoding of $e(G_1, G_2)$
+
+- begins `950e879d73631f5eb5788589eb5f7ef8d63e0a28de1ba00dfe4ca9ed3f252b26`
+- has SHA-256 `e109983de6d3ff0d8d4e1236dd4d91d2a313d7e7a22e3a15062b6759ad70331c`
+
+**How this was established** (`experiments/gt_encoding.py`).
+
+- `py_ecc` and mcl were run on $e(G_1, G_2)$ and on $e([a]G_1, [b]G_2)$. After the change of basis their values differ, and differ by exactly the exponent $c$
+- The package's encoding of $e(G_1, G_2)$ is byte for byte mcl's own value, written in the order above
+- arkworks was not run. Its tower and its exponent are read from its source, where the multiple $c$ is stated in a comment; the identity in that comment was checked numerically
+- A trap: mcl's curve named `BN254` is a different curve. Ethereum's is `BN_SNARK1`
+
+### 8.4 Test vectors in two tiers
+
+- **Tier 1** takes $\rho$ as an input. It covers keys, ciphertexts, blinded keys and the verdict of every check. None of it depends on how $\mathbb{G}_T$ is represented, so any library can pass it
+- **Tier 2** is the encoding of $e(G_1, G_2)^k$ for a few $k$, and the $\rho$ and $\mathsf{key}$ that follow from it
+
+A new implementation can pass tier 1 before it meets the question of this section. Neither tier exists yet beyond the one vector of 8.3.
+
+### 8.5 What is not settled
+
+- Other curves. Each needs the same three decisions, and nothing was measured for any but BN254
+- The encodings of $\mathbb{G}_1$ and $\mathbb{G}_2$. They are conventional and are not hashed today, but the Fiat–Shamir hash of $\pi$ will hash them
+- A name for the suite that covers the curve, the pairing as fixed here and the hashes, and that prefixes every domain-separation tag, so that two suites cannot be confused
 
 \newpage
 
@@ -786,19 +881,19 @@ The counts for B and C are estimates of how the rest of the flow would re-form; 
 | Pooled keys | Two keys open anything | Not possible for decryption |
 | Who is addressed | Independent policy bits | A subtree of a tree of members |
 | Sender rule | Ciphertext bits within the sender's bits | A subtree on the sender's own path |
-| Receiver cost | $\ell + 4$ pairings | 4 pairings and $2\ell + 7$ exponentiations in $\mathbb{G}_2$ per broadcast; the full check on the ones they can read |
+| Receiver cost | $\ell + 4$ pairings | 4 pairings and 1 exponentiation in $\mathbb{G}_2$ per broadcast; the full check on the ones they can read |
 | Who checks the sender | The arbitrator | The arbitrator, and every member who can read the broadcast |
 | Issuer cost per key | $\ell + 4$ exponentiations in $\mathbb{G}_1$ | 4 |
 | Broadcast size | $3\ell + 11$ in $\mathbb{G}_2$ and 3 in $\mathbb{G}_1$ | $4\ell + 16$ in $\mathbb{G}_2$ and $\ell + 5$ in $\mathbb{G}_1$; about 1.5 times v1 in bytes |
 
 **What has been checked.**
 
-- Every relation in section 3 holds in the symbolic Type-3 model, for every sender, subtree and receiver at 2, 3 and 4 id bits (`tests/test_flow.py`)
+- Every relation in section 3 holds in the symbolic Type-3 model, for every sender, subtree and receiver at 2, 3 and 4 id bits (`tests/test_scheme.py`)
 - A generic-group check of what is testable in $\mathbb{G}_T$, on a concrete instance including the whole broadcast (`experiments/testability.py`)
 - The same check on each way of moving the broadcast from $\mathbb{G}_2$ to $\mathbb{G}_1$ (`experiments/g1broadcast.py`, section 6.9)
 - Four adversarial reviews, one each of the membership step, the statements of 3.4, the two changes to [@CGW15] against the paper's proof, and the hiding claims (scripts in `review/`). They found one break ($s = 0$, see 5.5) and one statement too loose to support its proof step ((c), see 4.5). Both are fixed in this version
 - A check of what a member can conclude if the arbitrator colludes with a sender (5.7), and a parity check of sections 2 and 3 against the model, formula by formula (`review/parity_draft_formulas.py`)
-- An outside review of the claims. It found no error in the construction and five places where the draft said too much or too little: what is claimed about $K$ (4.3), a freshness condition (4.5), zero cases in correctness (2.1, 2.2), the receiver's cost (3.6), and what the AEAD is relied on for (2.5, 3.5). Each is checked in `review/feedback_checks.py` and corrected in this version
+- An outside review of the claims. It found no error in the construction and five places where the draft said too much or too little: what is claimed about $K$ (4.3), a freshness condition (4.5), zero cases in correctness (2.1, 2.2), the receiver's cost (3.6), and what the AEAD was relied on for (the AEAD has since been removed: the scheme is now a key encapsulation, 2.5, 3.5). Each is checked in `review/feedback_checks.py` and corrected in this version
 
 The model and the generic checks say nothing about a non-generic attacker. That is section 4, and those are sketches.
 
@@ -806,16 +901,20 @@ The model and the generic checks say nothing about a non-generic attacker. That 
 
 ## Appendix B. Map to `sketch/`
 
-This write-up and its build files are in `paper/`; every other path below is relative to `sketch/`. The model is the Python package `coterie`. Everything runs with `/usr/bin/python3` from inside `sketch/`: `make pdf` for this document, `make test` for the unit tests, `make checks` for the scripts behind individual claims, `make checks-slow` for the two generic-group checks, `make typecheck`, and `make wheel`.
+This write-up and its build files are in `paper/`; every other path below is relative to `sketch/`. The model is the Python package `coterie`, written to match sections 2 and 3 function by function, on a symbolic pairing group or on BN254. Everything runs from inside `sketch/`: `make pdf` for this document, `make test` for the unit tests, `make checks` for the scripts behind individual claims, `make checks-slow` for the two generic-group checks, `make typecheck`, and `make wheel`.
 
 | File | Covers |
 |---------------------------------|---------------------------------------------------------------|
-| `coterie/type3.py` | Symbolic Type-3 pairing model |
-| `coterie/common.py` | Shared aliases and helpers |
-| `coterie/zipe.py` | 2.1, 2.2 and the re-randomised public key |
-| `coterie/spseq.py` | 2.3 |
-| `coterie/flow_zipe.py` | 3.1–3.5: setup, broadcast, the arbitrator's check and the member's own check |
-| `tests/` | Unit tests of the package: `test_zipe.py` (2.1, 2.2), `test_spseq.py` (2.3), `test_flow.py` (3.1–3.5 end to end at 2, 3 and 4 id bits; the forged-$S$, $s = 0$ and colluding-arbitrator tests; issuance, the counting table, a key that is not bits, and the hint of 5.10) |
+| `coterie/params.py` | The public parameters $\mathsf{pp}$ that every algorithm takes first: the curve, $\ell$, $H$ |
+| `coterie/curve/` | The pairing group. `base.py` is the interface, `symbolic.py` the symbolic Type-3 model, `bn254.py` a real curve on `py_ecc`, encoding $\mathbb{G}_T$ as in 8.3 |
+| `coterie/zipe.py` | 2.1, 2.2: `setup`, `keygen`, `enc`, `dec`, `key_verify` |
+| `coterie/sig.py` | 2.3: `keygen`, `sign`, `verify`, `adapt` |
+| `coterie/hashes.py` | 2.5: `h_rho`, `kdf` |
+| `coterie/proof.py` | 2.6, 3.4: the statement, the witness, relations (a)–(e), `prove` and `verify`. The proof is a stand-in that carries the witness |
+| `coterie/policy.py` | 3.2, 4.1: `encode` and the counting table |
+| `coterie/scheme.py` | 3.1, 3.3–3.5: `arb_setup`, `issuer_setup`, `certify`, `issue`, `accept_key`, `broadcast`, `check`, `arb_check`, `receive` |
+| `tests/` | Unit tests of the package. On the symbolic curve: `test_zipe.py` (2.1, 2.2), `test_sig.py` (2.3), `test_scheme.py` (3.1–3.5 end to end at 2, 3 and 4 id bits; the forged-$S$, $s = 0$ and colluding-arbitrator tests; issuance, the counting table, a key that is not bits, and the hint of 5.10). On BN254: `test_bn254.py`, a smoke suite that also checks the byte counts of 3.6 and 6.9 |
+| `experiments/gt_encoding.py` | 8.3: an element of $\mathbb{G}_T$ in `py_ecc` against mcl, and the canonical encoding |
 | `experiments/testability.py` | Generic check of what is testable in $\mathbb{G}_T$ |
 | `experiments/g1broadcast.py` | 6.9: the same check on each way of moving the broadcast to $\mathbb{G}_1$ |
 | `review/` | The reviewers' scripts: `stmt_subtree_attacks.py` (3.4), `membership_generic.py` and `membership_concrete.py` (4.5 step 5), `cgw_hybrids.py` (4.3), `hide_checks.py` (4.2, 4.3, 4.4), `hide_counts.py` (3.6), `malicious_arbitrator.py` (5.7), `parity_draft_formulas.py` (sections 2 and 3 as written), `feedback_checks.py` (the checkable $K$ of 5.8, the zero cases of 2.1, the member's check with an AEAD that opens anything). Run as `PYTHONPATH=. /usr/bin/python3 review/<file>` |
