@@ -1,16 +1,21 @@
 # Type-3 Pairing Implementation for Sage/SymPy
 # Models G1, G2, GT groups and scalar field Fp with bilinear pairing
+#
+# A group element carries its discrete log as a sympy expression, so every "secret" is
+# visible and equality is exact polynomial identity. SymbolicCurve at the bottom puts this
+# model behind the interface of base.py.
 
 from __future__ import annotations
-from sympy import symbols, simplify, expand, cancel, Mod, Integer, Expr
+import itertools
+from sympy import symbols, simplify, expand, cancel, Expr
 from typing import Any, Union, Optional, Self
-import random
+from .base import Curve, Element, FieldElement, G1Point, G2Point, GTPoint, Scalar
 
 # Operations build exponents without simplifying them; that was only ever for readable
 # output and it dominated the running time. Two places still normalise:
 #   - comparing (is_zero), which must be exact
 #   - printing (__repr__), which simplifies for the reader
-def is_zero(value: Any) -> bool:
+def is_zero(value: Symbolic) -> bool:
     d = expand(value)
     if d == 0:
         return True
@@ -19,10 +24,10 @@ def is_zero(value: Any) -> bool:
     return bool(cancel(d) == 0)     # rational functions, e.g. exponents containing 1/y
 
 # A raw exponent: a sympy expression or a plain int
-Symbolic = Union[Expr, int]
+Symbolic = Union[Expr, FieldElement, int]
 
 # Anything accepted where a scalar is expected
-ScalarLike = Union["ScalarField", Expr, int]
+ScalarLike = Union["ScalarField", Expr, FieldElement, int]
 
 class ScalarField:
     """Scalar field Fp for exponents/coefficients"""
@@ -154,17 +159,17 @@ class GroupElement:
         # This would need more sophisticated implementation in practice
         return f"ord({self}) | {group_order}"
 
-class G1Element(GroupElement):
+class G1Element(GroupElement, G1Point):
     """Elements of G1 (typically on base field)"""
     group_name = "1"
     generator_symbol = "g"
 
-class G2Element(GroupElement):
+class G2Element(GroupElement, G2Point):
     """Elements of G2 (typically on extension field)"""
     group_name = "2"
     generator_symbol = "h"
 
-class GTElement(GroupElement):
+class GTElement(GroupElement, GTPoint):
     """Elements of GT (target group, typically in extension field)"""
     group_name = "T"
     generator_symbol = "e"
@@ -223,6 +228,69 @@ def G2(value: Symbolic = 1) -> G2Element:
 def GT(value: Symbolic = 1) -> GTElement:
     """Create GT element (default is generator)"""
     return GTElement(value)
+
+# ---- the model behind the Curve interface ----
+
+_counter = itertools.count()
+
+def secret(name: str) -> FieldElement:
+    """Fresh symbolic scalar"""
+    return symbols(f'{name}{next(_counter)}')
+
+def canonical(value: Symbolic) -> Symbolic:
+    """One representative per value of an exponent: expanded, and cancelled if it has a denominator."""
+    value = expand(value)
+    if getattr(value, 'is_polynomial', lambda: True)():
+        return value
+    return expand(cancel(value))
+
+
+class SymbolicCurve(Curve):
+    """The symbolic model. Sampling gives a fresh symbol; the hashes are lazily sampled random
+    oracles, one fresh symbol per distinct input."""
+
+    name = "symbolic"
+
+    def __init__(self) -> None:
+        self.G1 = G1Element(1)
+        self.G2 = G2Element(1)
+        self._bases: dict[bytes, G1Element] = {}
+        self._oracle: dict[tuple[bytes | tuple[str, Symbolic], ...], FieldElement] = {}
+
+    def random_scalar(self, hint: str = 's', nonzero: bool = False) -> FieldElement:
+        return secret(hint)             # a symbol is never zero
+
+    def is_zero(self, s: Scalar) -> bool:
+        return is_zero(s)
+
+    def pairing(self, P: G1Point, Q: G2Point) -> GTElement:
+        assert isinstance(P, G1Element) and isinstance(Q, G2Element)
+        return pairing(P, Q)
+
+    def hash_to_g1(self, tag: bytes) -> G1Element:
+        if tag not in self._bases:
+            self._bases[tag] = G1Element(secret('h'))
+        return self._bases[tag]
+
+    @classmethod
+    def _key(cls, element: Element | Scalar) -> tuple[str, Symbolic]:
+        if isinstance(element, GroupElement):
+            return (element.group_name, canonical(element.value))
+        if isinstance(element, (G1Point, G2Point, GTPoint)):
+            raise TypeError(f"a point of another curve: {element!r}")
+        return ('Z', canonical(element))
+
+    def hash_to_scalar(self, tag: bytes, *elements: Element | Scalar) -> FieldElement:
+        key = (tag, *(self._key(e) for e in elements))
+        if key not in self._oracle:
+            self._oracle[key] = secret('rho')
+        return self._oracle[key]
+
+    @classmethod
+    def encode(cls, element: Element | Scalar) -> bytes:
+        kind, value = cls._key(element)
+        return f"{kind}:{value}".encode()
+
 
 # Example usage and testing
 if __name__ == "__main__":

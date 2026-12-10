@@ -1,139 +1,206 @@
-#!/usr/bin/python3
-# Second base layer: the weakly attribute-hiding zero-inner-product scheme of ePrint 2015/409
-# (Chen, Gay, Wee, appendix C) for k = 1, i.e. under SXDH. See reference/NOTE-2015-409.md.
+# paper/DRAFTv2.md sections 2.1 and 2.2: the base layer.
 #
-# Two changes from the paper, both mine:
-#   1. G1 and G2 are swapped, so keys are in G1 (the issuer only works in G1) and the public
-#      key and ciphertext are in G2, as in c3.
-#   2. The public key carries T = [k^T a]G2 where the paper has the GT element
-#      e(G1, G2)^(k^T a). The paper's element is e(G1, T). T is needed so that the
-#      arbitrator's certificate, which signs G2 vectors, covers it. Checked against the
-#      paper's proof lemma by lemma (DRAFTv2.md 4.3); not a written proof.
+# The weakly attribute-hiding zero-inner-product scheme of ePrint 2015/409 (Chen, Gay, Wee,
+# appendix C) under SXDH, with two changes: G1 and G2 are swapped so that keys are in G1, and
+# the public key carries T = [k^T a]G2 where the paper has the GT element e(G1, T).
 #
-# Notation is DRAFTv2.md's: lowercase for scalars, uppercase for points, [x]P for a scalar
-# multiple, G1 and G2 the generators. Additive, so the paper's products are sums here.
-#
+# Names and numbered steps are the draft's: lowercase for scalars, uppercase for points.
 #   secrets:  a, v, k in Zq^2,  u, omega_1..omega_n in Zq^(2x2)
 #   mpk:      A = [a]G2,  U = [u^T a]G2,  W_i = [omega_i^T a]G2,  T = [k^T a]G2
-#   ct for x: C0 = [s]A,  C_i = [s]([x_i]U + W_i),   K = e(G1, T)^s
-#   key for y, fresh r:  K0 = [v r]G1,  K1 = [k + (sum y_i omega_i) v r]G1
-#   decrypt:  C_y = sum [y_i]C_i,  K' = e(K1, C0) * e(K0, -C_y)
-# Decryption gives K * e(G1, G2)^(-s r <x,y> a^T u v), so with s, r and a^T u v non-zero the
-# holder of a key for y gets K iff <x, y> = 0. The draft's Setup and KeyGen resample on
-# a^T u v = 0, on an identity in mpk and on r = 0; symbols here never take those values.
-#
-# Names in this file against the draft's:
-#   draft   a   v      k       omega_i   A      U       W_i       T
-#   here    A   msk.B  msk.kk  msk.W[i]  mpk.A  mpk.UA  mpk.WA[i] mpk.tau
-# (a and u exist only inside zipe_setup, as the locals A and U.)
+#   key for y:  K0 = [v r]G1,  K1 = [k + (sum y_i omega_i) v r]G1
+#   ct for x:   C0 = [s]A,  C_i = [s]([x_i]U + W_i),   K = e(G1, T)^s
+from __future__ import annotations
+import functools
+import operator
 from dataclasses import dataclass
-from typing import Optional, Sequence
-from sympy import Matrix
-from .type3 import G1, G2, pairing, G1Element, G2Element, GTElement
-from .common import Scalar, secret, gt_prod
+from typing import Iterable, Sequence, TypeVar
+from .curve import G1Point, G2Point, GTPoint, Point, Scalar
+from .params import Params
 
-Vec1 = list[G1Element]      # an element of G1^2
-Vec2 = list[G2Element]      # an element of G2^2
+P = TypeVar('P', bound=Point)
 
-def vec1(m: Sequence[Scalar]) -> Vec1: return [G1(m[0]), G1(m[1])]
-def vec2(m: Sequence[Scalar]) -> Vec2: return [G2(m[0]), G2(m[1])]
-def pair_vec(a: Vec1, b: Vec2) -> GTElement: return gt_prod(pairing(a_i, b_i) for a_i, b_i in zip(a, b))
-def scale1(v: Vec1, k: Scalar) -> Vec1: return [v_i*k for v_i in v]
-def scale2(v: Vec2, k: Scalar) -> Vec2: return [v_i*k for v_i in v]
-def add1(u: Vec1, v: Vec1) -> Vec1: return [a + b for a, b in zip(u, v)]
-def add2(u: Vec2, v: Vec2) -> Vec2: return [a + b for a, b in zip(u, v)]
-def sub2(u: Vec2, v: Vec2) -> Vec2: return [a - b for a, b in zip(u, v)]
-def dot2(d: Sequence[Scalar], v: Vec2) -> G2Element: return v[0]*d[0] + v[1]*d[1]
+Vec1 = tuple[G1Point, G1Point]          # an element of G1^2
+Vec2 = tuple[G2Point, G2Point]          # an element of G2^2
+Vec = tuple[Scalar, Scalar]             # an element of Zq^2
+Mat = tuple[Vec, Vec]                   # an element of Zq^(2x2), as two rows
 
-@dataclass
-class ZIPE_MSK:
-    kk: Scalar          # k in the draft, a 2-vector
-    B: Scalar           # v in the draft, a 2-vector
-    W: list[Scalar]     # omega_1..omega_n in the draft, 2x2 matrices
 
-@dataclass
-class ZIPE_MPK:
-    A: Vec2             # A   = [a]G2
-    UA: Vec2            # U   = [u^T a]G2
-    WA: list[Vec2]      # W_i = [omega_i^T a]G2
-    tau: G2Element      # T   = [k^T a]G2
+# ---- pairs of points ----
 
-@dataclass
-class ZIPE_SK:
-    y: list[Scalar]
-    K0: Vec1            # [v r]G1
-    K1: Vec1            # [k + (sum y_i omega_i) v r]G1
+def add(L: tuple[P, P], R: tuple[P, P]) -> tuple[P, P]:
+    return (L[0] + R[0], L[1] + R[1])
 
-@dataclass
-class ZIPE_Ciphertext:
+def sub(L: tuple[P, P], R: tuple[P, P]) -> tuple[P, P]:
+    return (L[0] - R[0], L[1] - R[1])
+
+def neg(R: tuple[P, P]) -> tuple[P, P]:
+    return (-R[0], -R[1])
+
+def scale(R: tuple[P, P], r: Scalar) -> tuple[P, P]:
+    """[r]R, componentwise"""
+    return (R[0]*r, R[1]*r)
+
+def total(points: Iterable[P]) -> P:
+    """The sum of a non-empty sequence of points."""
+    return functools.reduce(operator.add, points)
+
+def total2(pairs: Iterable[tuple[P, P]]) -> tuple[P, P]:
+    """The sum of a non-empty sequence of pairs."""
+    return functools.reduce(add, pairs)
+
+def lift(R: P, r: Vec) -> tuple[P, P]:
+    """[r]R for a pair of scalars r: ([r_1]R, [r_2]R)"""
+    return (R*r[0], R*r[1])
+
+def dot(r: Vec, R: tuple[P, P]) -> P:
+    """r . R = [r_1]R_1 + [r_2]R_2"""
+    return R[0]*r[0] + R[1]*r[1]
+
+def e(pp: Params, L: Vec1, R: Vec2) -> GTPoint:
+    """e(L, R) = e(L_1, R_1) * e(L_2, R_2)"""
+    return pp.curve.pairing(L[0], R[0]) * pp.curve.pairing(L[1], R[1])
+
+def product(terms: Iterable[GTPoint]) -> GTPoint:
+    return functools.reduce(operator.mul, terms)
+
+
+# ---- pairs and 2x2 matrices of scalars ----
+
+def inner(x: Sequence[Scalar], y: Sequence[Scalar]) -> Scalar:
+    """<x, y>"""
+    return sum(x_i*y_i for x_i, y_i in zip(x, y))
+
+def _vec(pp: Params, hint: str) -> Vec:
+    return (pp.curve.random_scalar(hint), pp.curve.random_scalar(hint))
+
+def _mat(pp: Params, hint: str) -> Mat:
+    return (_vec(pp, hint), _vec(pp, hint))
+
+def _mat_vec(m: Mat, v: Vec) -> Vec:
+    """m v"""
+    return (m[0][0]*v[0] + m[0][1]*v[1], m[1][0]*v[0] + m[1][1]*v[1])
+
+def _mat_T_vec(m: Mat, v: Vec) -> Vec:
+    """m^T v"""
+    return (m[0][0]*v[0] + m[1][0]*v[1], m[0][1]*v[0] + m[1][1]*v[1])
+
+
+# ---- keys and ciphertexts ----
+
+@dataclass(frozen=True)
+class MSK:
+    k: Vec
+    v: Vec
+    omega: tuple[Mat, ...]              # omega_1, ..., omega_n
+
+@dataclass(frozen=True)
+class MPK:
+    A: Vec2                             # [a]G2
+    U: Vec2                             # [u^T a]G2
+    W: tuple[Vec2, ...]                 # W_i = [omega_i^T a]G2, for i = 1..n
+    T: G2Point                          # [k^T a]G2
+
+    @property
+    def n(self) -> int:
+        return len(self.W)
+
+    def vector(self) -> tuple[G2Point, ...]:
+        """The 2n + 5 elements of G2 in the order A_1, A_2, U_1, U_2, W_11, W_12, ..., W_n1, W_n2, T.
+        This is what the arbitrator certifies (3.1)."""
+        return (*self.A, *self.U, *(W_ij for W_i in self.W for W_ij in W_i), self.T)
+
+    @staticmethod
+    def from_vector(M: Sequence[G2Point]) -> MPK:
+        n = (len(M) - 5) // 2
+        return MPK(A=(M[0], M[1]), U=(M[2], M[3]), W=tuple((M[4 + 2*i], M[5 + 2*i]) for i in range(n)), T=M[-1])
+
+    def scaled(self, rho: Scalar) -> MPK:
+        """[rho]mpk. Keys still verify against it, and a ciphertext under it with randomness s
+        is a ciphertext under mpk with randomness rho*s."""
+        return MPK(A=scale(self.A, rho), U=scale(self.U, rho), W=tuple(scale(W_i, rho) for W_i in self.W), T=self.T*rho)
+
+@dataclass(frozen=True)
+class SK:
+    y: tuple[Scalar, ...]
+    K0: Vec1                            # [v r]G1
+    K1: Vec1                            # [k + (sum y_i omega_i) v r]G1
+
+@dataclass(frozen=True)
+class Ciphertext:
     C0: Vec2
-    C: list[Vec2]
+    C: tuple[Vec2, ...]                 # C_1, ..., C_n
 
-def _rand_vec() -> Scalar: return Matrix([secret('m'), secret('m')])
-def _rand_mat() -> Scalar: return Matrix(2, 2, [secret('m') for _ in range(4)])
 
-def zipe_setup(n: int) -> tuple[ZIPE_MSK, ZIPE_MPK]:
-    A, B, kk, U = _rand_vec(), _rand_vec(), _rand_vec(), _rand_mat()
-    W = [_rand_mat() for _ in range(n)]
-    mpk = ZIPE_MPK(A=vec2(A), UA=vec2(U.T*A), WA=[vec2(W_i.T*A) for W_i in W], tau=G2((kk.T*A)[0]))
-    return ZIPE_MSK(kk=kk, B=B, W=W), mpk
+# ---- 2.1 ----
 
-# Issuer: field arithmetic, then four exponentiations in G1 whatever n is
-def zipe_keygen(msk: ZIPE_MSK, y: Sequence[Scalar], r: Optional[Scalar] = None) -> ZIPE_SK:
-    assert len(y) == len(msk.W)
+def setup(pp: Params, n: int) -> tuple[MPK, MSK]:
+    """Setup(n) -> (mpk, msk)"""
+    cv = pp.curve
+    while True:
+        a, v, k = _vec(pp, 'a'), _vec(pp, 'v'), _vec(pp, 'k')                       # 1
+        u = _mat(pp, 'u')                                                           # 2
+        omega = tuple(_mat(pp, 'w') for _ in range(n))
+        if cv.is_zero(inner(a, _mat_vec(u, v))):                                    # 3
+            continue
+        A = lift(cv.G2, a)                                                          # 4
+        U = lift(cv.G2, _mat_T_vec(u, a))                                           # 5
+        W = tuple(lift(cv.G2, _mat_T_vec(omega_i, a)) for omega_i in omega)         # 6
+        T = cv.G2*inner(k, a)                                                       # 7
+        mpk = MPK(A=A, U=U, W=W, T=T)                                               # 8
+        if any(M_i.is_identity() for M_i in mpk.vector()):                          # 9
+            continue
+        msk = MSK(k=k, v=v, omega=omega)                                            # 10
+        return mpk, msk
+
+def keygen(pp: Params, msk: MSK, y: Sequence[Scalar], *, r: Scalar | None = None) -> SK:
+    """KeyGen(msk, y) -> sk.  Four exponentiations in G1 whatever n is. r is fresh for every
+    key and non-zero; tests pass it explicitly to see what happens otherwise."""
+    cv = pp.curve
+    assert len(y) == len(msk.omega)
     if r is None:
-        r = secret('r')
-    Br = msk.B*r
-    yW = msk.W[0]*y[0]
-    for W_i, y_i in zip(msk.W[1:], y[1:]):
-        yW = yW + W_i*y_i
-    return ZIPE_SK(y=list(y), K0=vec1(Br), K1=vec1(msk.kk + yW*Br))
+        r = cv.random_scalar('r', nonzero=True)                                     # 1
+    vr: Vec = (msk.v[0]*r, msk.v[1]*r)
+    K0 = lift(cv.G1, vr)                                                            # 2
+    y_omega_vr = [_mat_vec(omega_i, vr) for omega_i in msk.omega]
+    K1 = lift(cv.G1, (msk.k[0] + sum(y_i*t[0] for y_i, t in zip(y, y_omega_vr)),    # 3
+                      msk.k[1] + sum(y_i*t[1] for y_i, t in zip(y, y_omega_vr))))
+    return SK(y=tuple(y), K0=K0, K1=K1)                                             # 4
 
-def zipe_point(mpk: ZIPE_MPK, s: Scalar) -> GTElement:
-    return pairing(G1(1), mpk.tau) ** s
+def derived_point(pp: Params, mpk: MPK, s: Scalar) -> GTPoint:
+    """K = e(G1, T)^s"""
+    return pp.curve.pairing(pp.curve.G1, mpk.T)**s
 
-def zipe_encrypt(mpk: ZIPE_MPK, x: Sequence[Scalar], s: Optional[Scalar] = None) -> tuple[ZIPE_Ciphertext, GTElement]:
-    assert len(x) == len(mpk.WA)
+def ciphertext(mpk: MPK, x: Sequence[Scalar], s: Scalar) -> Ciphertext:
+    """Steps 1 to 3 of Enc, without the derived point."""
+    assert len(x) == mpk.n
+    C0 = scale(mpk.A, s)                                                            # 1
+    C = tuple(scale(add(scale(mpk.U, x_i), W_i), s) for x_i, W_i in zip(x, mpk.W))  # 2
+    return Ciphertext(C0=C0, C=C)                                                   # 3
+
+def enc(pp: Params, mpk: MPK, x: Sequence[Scalar], *, s: Scalar | None = None) -> tuple[Ciphertext, GTPoint]:
+    """Enc(mpk, x; s) -> (ct, K)"""
     if s is None:
-        s = secret('s')
-    C = [add2(scale2(mpk.UA, x_i*s), scale2(WA_i, s)) for x_i, WA_i in zip(x, mpk.WA)]
-    return ZIPE_Ciphertext(C0=scale2(mpk.A, s), C=C), zipe_point(mpk, s)
+        s = pp.curve.random_scalar('s', nonzero=True)
+    ct = ciphertext(mpk, x, s)
+    K = derived_point(pp, mpk, s)                                                   # 4
+    return ct, K
 
-# Receiver: four pairings, plus a sum over the ciphertext
-def zipe_decrypt(sk: ZIPE_SK, ct: ZIPE_Ciphertext) -> GTElement:
-    acc = scale2(ct.C[0], -sk.y[0])
-    for C_i, y_i in zip(ct.C[1:], sk.y[1:]):
-        acc = add2(acc, scale2(C_i, -y_i))
-    return pair_vec(sk.K1, ct.C0) * pair_vec(sk.K0, acc)
+def dec(pp: Params, sk: SK, ct: Ciphertext) -> GTPoint:
+    """Dec(sk, ct) -> K^.  Always outputs a point and never rejects:
+    K^ = K * e(G1, G2)^(-s r <x, y> a^T u v), so K^ = K iff <x, y> = 0."""
+    assert len(sk.y) == len(ct.C)
+    C_y = total2(scale(C_i, y_i) for C_i, y_i in zip(ct.C, sk.y))                   # 1
+    return e(pp, sk.K1, ct.C0) * e(pp, sk.K0, neg(C_y))                             # 2
 
-def weighted_WA(mpk: ZIPE_MPK, y: Sequence[Scalar]) -> Vec2:
-    acc = scale2(mpk.WA[0], y[0])
-    for WA_i, y_i in zip(mpk.WA[1:], y[1:]):
-        acc = add2(acc, scale2(WA_i, y_i))
-    return acc
 
-# A key can be checked against the public key, (KeyEq) in the draft:
-#   e(K1, A) == e(G1, T) * e(K0, W_y),   W_y = sum [y_i]W_i
-# and e(K0, U) is not the identity. That pairing is e(G1, G2)^(r a^T u v), and decryption
-# gives K * e(G1, G2)^(-s r <x,y> a^T u v): with r = 0 or a^T u v = 0 a key would decrypt
-# every target. Symbolic keys never hit either case; review/feedback_checks.py forces them.
-def zipe_key_verify(mpk: ZIPE_MPK, sk: ZIPE_SK) -> bool:
-    if len(sk.y) != len(mpk.WA):
+# ---- 2.2 ----
+
+def key_verify(pp: Params, mpk: MPK, sk: SK) -> bool:
+    """KeyVerify(mpk, sk) -> ok or bottom"""
+    cv = pp.curve
+    if len(sk.y) != mpk.n:                                                          # 1
         return False
-    if pair_vec(sk.K0, mpk.UA).is_identity():
-        return False
-    return pair_vec(sk.K1, mpk.A) == pairing(G1(1), mpk.tau) * pair_vec(sk.K0, weighted_WA(mpk, sk.y))
-
-# Opaque issuer, as in rerand.py: the sender shows rho*mpk. Ciphertexts under it decrypt with
-# the original keys, to a point the sender knows, and keys still verify against it.
-def zipe_mpk_rerand(mpk: ZIPE_MPK, rho: Scalar) -> ZIPE_MPK:
-    return ZIPE_MPK(A=scale2(mpk.A, rho), UA=scale2(mpk.UA, rho),
-                    WA=[scale2(WA_i, rho) for WA_i in mpk.WA], tau=mpk.tau*rho)
-
-# The vector the arbitrator certifies: 2n + 5 elements of G2
-def zipe_mpk_vector(mpk: ZIPE_MPK) -> list[G2Element]:
-    return mpk.A + mpk.UA + [e for WA_i in mpk.WA for e in WA_i] + [mpk.tau]
-
-def zipe_mpk_from_vector(M: list[G2Element]) -> ZIPE_MPK:
-    n = (len(M) - 5) // 2
-    return ZIPE_MPK(A=M[0:2], UA=M[2:4], WA=[M[4 + 2*i:6 + 2*i] for i in range(n)], tau=M[-1])
+    if e(pp, sk.K0, mpk.U).is_identity():                                           # 2
+        return False                    # e(K0, U) = e(G1, G2)^(r a^T u v): r = 0 or a^T u v = 0
+    W_y = total2(scale(W_i, y_i) for W_i, y_i in zip(mpk.W, sk.y))                  # 3
+    return e(pp, sk.K1, mpk.A) == cv.pairing(cv.G1, mpk.T) * e(pp, sk.K0, W_y)      # 4 (KeyEq)

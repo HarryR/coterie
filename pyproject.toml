@@ -4,17 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coterie"
-description = "Symbolic model of Coterie: hidden-target broadcast with restricted senders and an issuer-blind arbitrator. Not a secure implementation."
+description = "Model of Coterie: hidden-target broadcast with restricted senders and an issuer-blind arbitrator, on a symbolic or a real pairing group. Not a secure implementation."
 authors = [{name = "HarryR"}]
 license = {text = "MIT"}
 classifiers = ["License :: OSI Approved :: MIT License"]
 requires-python = ">=3.10"
-dependencies = ["sympy"]
+dependencies = []
 dynamic = ["version"]
+
+# one extra per pairing backend (coterie/curve/)
+[project.optional-dependencies]
+symbolic = ["sympy"]
+bn254 = ["py_ecc"]
 
 [tool.setuptools]
 # only the model; tests/ and experiments/ are not shipped
-packages = ["coterie"]
+packages = ["coterie", "coterie.curve"]
 
 [tool.setuptools.dynamic]
 version = {attr = "coterie.__version__"}
