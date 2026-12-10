@@ -1,0 +1,8 @@
+*.pdf
+dist/
+build/
+*.egg-info/
+/review/
+/reference/
+/old/
+__pycache__

@@ -1,0 +1,5 @@
+# sympy lives in the system python, not the project venv
+python-interpreter-path = "/usr/bin/python3"
+# "." for the coterie package. "experiments" because those scripts import each other by bare
+# name (g1broadcast imports testability), as they do when run as scripts.
+search-path = [".", "experiments"]

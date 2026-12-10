@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text" default-locale="en-US">
+  <info>
+    <title>Alphabetic labels for the IPFE draft</title>
+    <id>urn:ipfe:alphabetic</id>
+    <updated>2026-12-10T00:00:00Z</updated>
+  </info>
+  <!-- Use the bibliography key (e.g. CGW15) as the label in both places. -->
+  <citation>
+    <layout prefix="[" suffix="]" delimiter=", ">
+      <group delimiter=", ">
+        <text variable="citation-key"/>
+        <text variable="locator"/>
+      </group>
+    </layout>
+  </citation>
+  <bibliography hanging-indent="true" entry-spacing="1">
+    <sort><key variable="author"/><key variable="issued"/><key variable="title"/></sort>
+    <layout>
+      <text variable="citation-key" prefix="[" suffix="] "/>
+      <group delimiter=". " suffix=".">
+        <names variable="author"><name and="text" initialize-with=". " delimiter-precedes-last="contextual"/></names>
+        <text variable="title" font-style="italic"/>
+        <group delimiter=", ">
+          <text variable="container-title"/>
+          <text variable="publisher"/>
+          <text variable="number" prefix="Paper "/>
+          <date variable="issued"><date-part name="year"/></date>
+        </group>
+      </group>
+      <text variable="URL" prefix=" "/>
+    </layout>
+  </bibliography>
+</style>
