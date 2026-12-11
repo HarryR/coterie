@@ -1,8 +1,8 @@
-# DRAFTv2.md section 2.3: the arbitrator's certificate, signatures on equivalence classes.
+# paper/README.md section 2.3: the arbitrator's certificate, signatures on equivalence classes.
 # Run from sketch/:  make test
 import unittest
-from coterie import sig
-from coterie.curve import G2Point
+from coterie.hazmat import sig
+from coterie.hazmat.curve import G2Point
 from tests.support import symbolic_params
 
 H = 4

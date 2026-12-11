@@ -2,11 +2,11 @@
 # is written against these classes, so a backend can be the symbolic model (symbolic.py) or
 # a real curve (bn254.py).
 #
-# Notation follows paper/DRAFTv2.md: G1 and G2 are written additively, with [k]P spelled P*k;
+# Notation follows paper/README.md: G1 and G2 are written additively, with [k]P spelled P*k;
 # GT is written multiplicatively.
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Any, Protocol, Self, Union
+from typing import Any, Protocol, Self, Sequence, Union
 
 class FieldElement(Protocol):
     """An element of Z_q that is not a plain int: a sympy expression in the symbolic model, a
@@ -72,7 +72,7 @@ class GTPoint(ABC):
 
 
 # Anything a curve can encode or hash besides a scalar
-Element = Union[G1Point, G2Point, GTPoint]
+Element = Union[Point, GTPoint]
 
 
 class Curve(ABC):
@@ -92,16 +92,57 @@ class Curve(ABC):
     @abstractmethod
     def pairing(self, P: G1Point, Q: G2Point) -> GTPoint: ...
 
+    def pairing_product(self, terms: Sequence[tuple[G1Point, G2Point]]) -> GTPoint:
+        """prod_i e(L_i, R_i), for at least one term. The value is what multiplying the
+        pairings gives; a backend overrides this to run one Miller loop per term and a single
+        final exponentiation."""
+        out = self.pairing(*terms[0])
+        for L, R in terms[1:]:
+            out = out * self.pairing(L, R)
+        return out
+
+    def pairing_check(self, terms: Sequence[tuple[G1Point, G2Point]]) -> bool:
+        """The pairing-product check of the draft's notation: prod_i e(L_i, R_i) = 1. Every
+        pairing equation an algorithm tests goes through here; no two elements of G_T are
+        compared."""
+        return self.pairing_product(terms).is_identity()
+
     @abstractmethod
     def hash_to_g1(self, tag: bytes) -> G1Point:
         """A point of G1 whose discrete log nobody knows."""
 
     @abstractmethod
-    def hash_to_scalar(self, tag: bytes, *elements: Element | Scalar) -> FieldElement:
-        """A random oracle into Z_q^x over points and scalars."""
+    def hash_to_scalar(self, tag: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
+        """A random oracle over an ordered list of points, scalars and byte strings, into
+        Z_q^x, or into all of Z_q when `nonzero` is False. A point or scalar is hashed as its
+        encoding, so passing the encoding instead gives the same value. The two ranges are
+        separate oracles."""
 
     @classmethod
     @abstractmethod
     def encode(cls, element: Element | Scalar) -> bytes:
         """Canonical bytes of a point or a scalar. A property of the curve, not of an instance,
         so it is a classmethod: points use it for their own hash and repr."""
+
+
+class WireCurve(Curve):
+    """A curve whose points and scalars have a byte encoding that can be read back. Decoding is
+    where untrusted input enters, so it validates: the right length, the canonical encoding of
+    a point that is on the curve and in the group of order q, or of a scalar below q. Each
+    `decode_*` raises ValueError otherwise. The symbolic model is not a WireCurve."""
+
+    G1_BYTES: int
+    G2_BYTES: int
+    SCALAR_BYTES: int
+
+    @classmethod
+    @abstractmethod
+    def decode_g1(cls, data: bytes) -> G1Point: ...
+
+    @classmethod
+    @abstractmethod
+    def decode_g2(cls, data: bytes) -> G2Point: ...
+
+    @classmethod
+    @abstractmethod
+    def decode_scalar(cls, data: bytes) -> FieldElement: ...

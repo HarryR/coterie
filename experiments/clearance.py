@@ -8,22 +8,23 @@
 # coordinates, so they never enter anyone's inner product.
 #
 #   key         y = (b_1..b_l, r_1..r_l, 1)
-#   ciphertext  x = (x_1..x_l, 0..0, x_n)                  as in coterie/policy.py
+#   ciphertext  x = (x_1..x_l, 0..0, x_n)                  as in coterie/construction/policy.py
 #
 # Per id bit the sender proves one of:
 #   pinned, my bit is 0  |  pinned, my bit is 1            (as before)
 #   don't care, and so is the next bit, AND my clearance bit for this position opens to 1
 # and for every clearance coordinate, with no choice:  C = [s]W   (coefficient 0)
-# Everything else (certificate, blinded key, "I am a recipient") is coterie/scheme.py unchanged.
+# Everything else (certificate, blinded key, "I am a recipient") is coterie/construction/scheme.py unchanged.
 # The clearance bits are committed like the id bits: inside the one P, and one Q each.
 import itertools
-from coterie import scheme, sig, zipe
-from coterie.curve import Scalar
-from coterie.curve.symbolic import SymbolicCurve
-from coterie.params import Params, params
-from coterie.policy import SUBTREE_TABLE, Branch, Id, Mask, agrees, counts, encode_pinned, is_prefix, key_vector
-from coterie.proof import (Statement, Witness, blocks_of, dont_care, opens_to, pinned_0, pinned_1, rel_a, rel_b,
-                           rel_c, rel_d)
+from coterie.construction import scheme
+from coterie.hazmat import sig, zipe
+from coterie.hazmat.curve import Scalar
+from coterie.hazmat.curve.symbolic import SymbolicCurve
+from coterie.hazmat.params import Params, params
+from coterie.construction.policy import SUBTREE_TABLE, Branch, Id, Mask, agrees, counts, encode_pinned, is_prefix, key_vector
+from coterie.construction.proof import (Statement, Witness, blocks_of, dont_care, opened, opens_to, pinned_0, pinned_1,
+                                        rel_a, rel_b, rel_c, rel_d)
 
 # Counting table (draft 4.1): a clearance coordinate always carries coefficient 0, so it adds
 # nothing to <x, y'> whatever the receiver's clearance bit is. The id bits keep SUBTREE_TABLE.
@@ -51,13 +52,10 @@ def clearance_statement(pp: Params, stmt: Statement, w: Witness, l: int) -> bool
                     or (free(i) and free(i + 1) and cleared(pp, stmt, w, l + i))
                     for i in range(l)))
 
-def arbitrator_accepts(pp: Params, apk: sig.VerifyKey, beta: scheme.Broadcast, l: int) -> bool:
-    """ArbCheck with the clearance statements in place of (e)."""
-    stmt = scheme.statement(beta.mpk, beta)
-    return (sig.verify(pp, apk, beta.mpk.vector(), beta.sigma)
-            and not beta.ct.C0[0].is_identity()
-            and scheme.v2(pp, stmt)
-            and clearance_statement(pp, stmt, beta.pi.witness, l))
+def clearance_proofs(l: int):
+    """The transcript for this policy is not written. This stand-in opens the witness, so
+    ArbCheck and Receive run unchanged with the clearance statements in place of (e)."""
+    return opened("clearance, witness in the clear", lambda pp, stmt, w: clearance_statement(pp, stmt, w, l))
 
 def clearance_test(l: int = 3) -> None:
     pp = params(SymbolicCurve(), l)
@@ -70,6 +68,7 @@ def clearance_test(l: int = 3) -> None:
     levels: list[Id] = [tuple(1 if i >= j else 0 for i in range(l)) for j in range(l + 1)]
     masks: list[Mask] = list(itertools.product([True, False], repeat=l))
     receivers = {b: zipe.keygen(pp, msk, key_vector(b + levels[0])) for b in ids}
+    proofs = clearance_proofs(l)
 
     n = accepted = 0
     sender = ids[5 % len(ids)]
@@ -77,23 +76,28 @@ def clearance_test(l: int = 3) -> None:
         key = zipe.keygen(pp, msk, key_vector(sender + level))
         for pinned in masks:
             z = pp.curve.random_scalar('z')
-            beta, _ = scheme.broadcast_vector(pp, mpk, sigma, key, clearance_vector(sender, pinned), z=z)
+            beta, sent = scheme.broadcast_vector(pp, mpk, sigma, key, clearance_vector(sender, pinned), z=z, proofs=proofs)
             K = zipe.derived_point(pp, mpk, z)
-            ok = arbitrator_accepts(pp, apk, beta, l)
+            ok = scheme.arb_check(pp, apk, beta, proofs=proofs)
             allowed = is_prefix(pinned) and all(pinned[i] or level[i] == 1 for i in range(l))
             assert ok == allowed, (level, pinned)
             for r_id, r_key in receivers.items():
-                assert (zipe.dec(pp, r_key, beta.ct) == K) == agrees(r_id, sender, pinned)
+                reads = agrees(r_id, sender, pinned)
+                assert (zipe.dec(pp, r_key, beta.ct) == K) == reads
+                # a member's own Receive, against their own issuer's key, under this policy's verifier
+                got = scheme.receive(pp, mpk, r_key, beta.for_members(), proofs=proofs)
+                assert got == (sent if reads and allowed else None), (level, pinned, r_id)
             n += 1
             accepted += ok
     print(f"l={l}: {n} broadcasts over {len(levels)} clearance levels, {accepted} accepted. Accepted iff "
-          f"the pinned bits are a prefix and every unpinned bit is cleared; receivers unaffected")
+          f"the pinned bits are a prefix and every unpinned bit is cleared; receivers unaffected,\n"
+          f"  and a member's own Receive outputs the sender's key iff they are in the subtree and the broadcast is allowed")
 
     # using a clearance coordinate to smuggle in an extra condition is rejected
     x = clearance_vector(sender, (True,) * l)
     x[l] = 1
-    beta, _ = scheme.broadcast_vector(pp, mpk, sigma, zipe.keygen(pp, msk, key_vector(sender + levels[0])), x)
-    assert not arbitrator_accepts(pp, apk, beta, l)
+    beta, _ = scheme.broadcast_vector(pp, mpk, sigma, zipe.keygen(pp, msk, key_vector(sender + levels[0])), x, proofs=proofs)
+    assert not scheme.arb_check(pp, apk, beta, proofs=proofs)
     print("non-zero coefficient on a clearance coordinate: rejected")
 
 if __name__ == "__main__":

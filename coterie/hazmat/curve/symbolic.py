@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 from sympy import symbols, simplify, expand, cancel, Expr
 from typing import Any, Union, Optional, Self
-from .base import Curve, Element, FieldElement, G1Point, G2Point, GTPoint, Scalar
+from .base import Curve, Element, FieldElement, G1Point, G2Point, GTPoint, Point, Scalar
 
 # Operations build exponents without simplifying them; that was only ever for readable
 # output and it dominated the running time. Two places still normalise:
@@ -255,7 +255,7 @@ class SymbolicCurve(Curve):
         self.G1 = G1Element(1)
         self.G2 = G2Element(1)
         self._bases: dict[bytes, G1Element] = {}
-        self._oracle: dict[tuple[bytes | tuple[str, Symbolic], ...], FieldElement] = {}
+        self._oracle: dict[tuple[bytes, ...], FieldElement] = {}
 
     def random_scalar(self, hint: str = 's', nonzero: bool = False) -> FieldElement:
         return secret(hint)             # a symbol is never zero
@@ -276,14 +276,14 @@ class SymbolicCurve(Curve):
     def _key(cls, element: Element | Scalar) -> tuple[str, Symbolic]:
         if isinstance(element, GroupElement):
             return (element.group_name, canonical(element.value))
-        if isinstance(element, (G1Point, G2Point, GTPoint)):
+        if isinstance(element, (Point, GTPoint)):
             raise TypeError(f"a point of another curve: {element!r}")
         return ('Z', canonical(element))
 
-    def hash_to_scalar(self, tag: bytes, *elements: Element | Scalar) -> FieldElement:
-        key = (tag, *(self._key(e) for e in elements))
+    def hash_to_scalar(self, tag: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
+        key = (tag, b"nonzero" if nonzero else b"field", *(p if isinstance(p, bytes) else self.encode(p) for p in parts))
         if key not in self._oracle:
-            self._oracle[key] = secret('rho')
+            self._oracle[key] = secret('rho' if nonzero else 'c')
         return self._oracle[key]
 
     @classmethod

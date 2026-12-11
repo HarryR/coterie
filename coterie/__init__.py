@@ -1,20 +1,35 @@
-"""Coterie: hidden-target broadcast with restricted senders and an issuer-blind arbitrator.
+"""Coterie: hidden-target broadcast with restricted senders.
 
-A model of the construction in paper/DRAFTv2.md, written to match it function by function.
-The scheme is a key encapsulation: a broadcast carries no payload, and what the addressed
-members get is a key.
-NOT A SECURE IMPLEMENTATION: the sender's proof is a stand-in that carries the witness in the
-clear (proof.py), whichever curve it runs on.
+A broadcast key encapsulation: a member addresses a subtree containing its own leaf, and the
+members of that subtree, and nobody else, derive the same key.
 
-    params      pp, the public parameters every algorithm takes first
-    curve/      the pairing group: base.py is the interface, symbolic.py the symbolic model
-                (discrete logs as sympy expressions), bn254.py a real curve
-    zipe        base layer: zero-inner-product predicate encryption (draft 2.1, 2.2)
-    sig         the arbitrator's certificate: signatures on equivalence classes (2.3)
-    hashes      H_rho and KDF (2.5)
-    proof       the statement, the witness and the relations (a)-(e) (2.6, 3.4)
-    policy      encoding a subtree, and the counting table (3.2, 4.1)
-    scheme      setup, issuance, Broadcast, Check, ArbCheck, Receive (3.1, 3.3-3.5)
+    import coterie
+    suite = coterie.bls12_381(l=4)
+    issuer = suite.create_issuer()
+    alice = suite.accept_membership(issuer.public_key, issuer.issue((0, 1, 0, 1)), (0, 1, 0, 1))
+    delivery, key = alice.send(depth=2)
+
+NOT A SECURE IMPLEMENTATION. It is a model of the paper: nothing is constant-time, the
+pairing backends are a symbolic model and a pure-Python library, and neither the code nor the
+proofs behind it have had outside review. Only `coterie.suite` validates what it reads;
+`coterie.construction` and `coterie.hazmat` work on objects that they trust.
+
+    coterie.roles           what an application holds: Issuer, Arbitrator, Membership, Keyring.
+                            Each exists only after the check it depends on has passed
+    coterie.suite           a named instantiation (curve, id length, hashes) working on bytes,
+                            which validates everything it reads
+    coterie.construction    the scheme of section 3 of paper/README.md: the subtree policy,
+                            the sender's proof, Broadcast, Check and Receive
+    coterie.hazmat          the building blocks of section 2: the pairing group, the base
+                            encryption scheme, the certificate, the hashes
+
+hazmat and construction follow the paper function by function, on objects that they trust.
 """
+from .roles import (Arbitrator, ArbitratorVerifier, CertifiedMembership, Issuer, Keyring, Malformed, Match,
+                    Membership, Rejected)
+from .suite import Suite, bls12_381, bn254
 
-__version__ = "0.2.0"
+__all__ = ["bn254", "bls12_381", "Suite", "Issuer", "Arbitrator", "ArbitratorVerifier", "Membership",
+           "CertifiedMembership", "Keyring", "Match", "Malformed", "Rejected"]
+
+__version__ = "0.3.0"

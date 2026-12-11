@@ -4,15 +4,13 @@ local function latex(s)
   return pandoc.RawBlock('latex', s)
 end
 
-function Pandoc(doc)
-  doc.meta['header-includes'] = pandoc.MetaBlocks({
-    latex([[\usepackage{multicol}
-\setlength{\columnsep}{7mm}]]),
-  })
+function Div(div)
+  if not div.classes:includes("columns") then return end
+
   local blocks = pandoc.Blocks({})
   local in_columns = false
-  for i, block in ipairs(doc.blocks) do
-    local following = doc.blocks[i + 1]
+  for i, block in ipairs(div.content) do
+    local following = div.content[i + 1]
     local label = block.t == 'Header' or (block.t == 'Para' and
         #block.content == 1 and block.content[1].t == 'Strong')
     local table_heading = label and following and following.t == 'Table'
@@ -26,6 +24,5 @@ function Pandoc(doc)
   if in_columns then
     blocks:insert(latex([[\end{multicols}]]))
   end
-  doc.blocks = blocks
-  return doc
+  return blocks
 end

@@ -1,9 +1,9 @@
 # Shared by the tests: public parameters on the symbolic curve, and one small deployment.
 import itertools
-from coterie import scheme
-from coterie.curve.symbolic import SymbolicCurve
-from coterie.params import Params, params
-from coterie.policy import Id, Mask
+from coterie.construction import scheme
+from coterie.hazmat.curve.symbolic import SymbolicCurve
+from coterie.hazmat.params import Params, params
+from coterie.construction.policy import Id, Mask
 
 
 def symbolic_params(l: int) -> Params:

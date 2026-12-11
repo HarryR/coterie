@@ -1,0 +1,5 @@
+# The toolchain every `make rust-*` target uses. rustup installs it on first use.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

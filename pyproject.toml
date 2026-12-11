@@ -8,18 +8,19 @@ description = "Model of Coterie: hidden-target broadcast with restricted senders
 authors = [{name = "HarryR"}]
 license = {text = "MIT"}
 classifiers = ["License :: OSI Approved :: MIT License"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"       # typing.Self
 dependencies = []
 dynamic = ["version"]
 
-# one extra per pairing backend (coterie/curve/)
+# one extra per pairing backend (coterie/hazmat/curve/)
 [project.optional-dependencies]
 symbolic = ["sympy"]
 bn254 = ["py_ecc"]
+bls12-381 = ["py_ecc"]
 
 [tool.setuptools]
 # only the model; tests/ and experiments/ are not shipped
-packages = ["coterie", "coterie.curve"]
+packages = ["coterie", "coterie.hazmat", "coterie.hazmat.curve", "coterie.construction"]
 
 [tool.setuptools.dynamic]
 version = {attr = "coterie.__version__"}

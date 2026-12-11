@@ -1,0 +1,25 @@
+\usepackage{xcolor}
+\definecolor{coterielink}{RGB}{24,40,120}
+
+% Reduce the indentation of bullets and numbered steps at each nesting level.
+\usepackage{enumitem}
+\setlist[itemize,enumerate]{leftmargin=\dimexpr\leftmargin-0.4em\relax}
+
+% Alternate filled and open bullets so list markers are distinct from minus signs.
+\renewcommand{\labelitemi}{\textbullet}
+\renewcommand{\labelitemii}{\(\circ\)}
+\renewcommand{\labelitemiii}{\textbullet}
+\renewcommand{\labelitemiv}{\(\circ\)}
+
+% Reserve the widest bibliography label plus a gap before the author names.
+\AtBeginDocument{\settowidth{\csllabelwidth}{[BCMNPZ15]\quad}}
+
+% Keep narrow longtables aligned with the surrounding text.
+\ifdefined\LTleft
+  \setlength{\LTleft}{0pt}
+  \setlength{\LTright}{\fill}
+\fi
+
+% The two-column layout filter opens the multicolumn environments.
+\usepackage{multicol}
+\setlength{\columnsep}{7mm}

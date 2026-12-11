@@ -11,18 +11,30 @@ if importlib.util.find_spec("py_ecc") is None:          # py_ecc is an optional 
     raise unittest.SkipTest("py_ecc is not installed")
 
 from py_ecc import optimized_bn128 as bn
-from coterie import scheme, sig, zipe
-from coterie.curve.bn254 import BN254, GT_MULTIPLE, gt_tower, p, q, z
-from coterie.params import params
-from coterie.policy import encode, encode_pinned
-from coterie.proof import Proof
-from coterie.zipe import add, inner, scale
+from coterie.construction import scheme
+from coterie.hazmat import sig, zipe
+from coterie.hazmat.curve.bn254 import BN254, GT_MULTIPLE, gt_tower, p, q, z
+from coterie.hazmat.params import params
+from coterie.construction.policy import encode, encode_pinned
+from coterie.construction.proof import Proof, prove, verify
+from coterie.hazmat.zipe import add, inner, scale
 
 
 class Curve(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.cv = BN254()
+
+    def test_pairing_product(self) -> None:
+        # one Miller loop per term and one final exponentiation give the product of the pairings,
+        # including a term with the identity
+        cv = self.cv
+        a, b = cv.random_scalar(nonzero=True), cv.random_scalar(nonzero=True)
+        terms = [(cv.G1*a, cv.G2), (cv.G1, cv.G2*b), (cv.G1*0, cv.G2)]
+        self.assertEqual(cv.pairing_product(terms), cv.pairing(*terms[0]) * cv.pairing(*terms[1]))
+        self.assertEqual(cv.encode(cv.pairing_product(terms)), cv.encode(cv.pairing(cv.G1, cv.G2)**(a + b)))
+        self.assertTrue(cv.pairing_check([(cv.G1*a, cv.G2), (-cv.G1, cv.G2*a)]))
+        self.assertFalse(cv.pairing_check([(cv.G1*a, cv.G2), (cv.G1, cv.G2*a)]))
 
     def test_pairing_is_bilinear(self) -> None:
         cv = self.cv
@@ -142,8 +154,10 @@ class Scheme(unittest.TestCase):
         cv, beta, l = self.pp.curve, self.beta, self.pp.l
         rest = [*beta.ct.C0, *(C_ij for C_i in beta.ct.C for C_ij in C_i), *beta.K0, *beta.K1,
                 *(P_kj for P_k in beta.P for P_kj in P_k), *beta.Q, beta.S]
+        assert beta.sigma is not None
         to_arbitrator = [*beta.mpk.vector(), beta.sigma.Z, beta.sigma.Y1, beta.sigma.Y2, *rest]
-        to_members = [beta.mpk.A[0], *rest]
+        delivery = beta.for_members()
+        to_members = [delivery.A1, *rest]
         self.assertEqual(sum(len(cv.encode(x)) for x in to_arbitrator), 288*l + 1184)
         self.assertEqual(sum(len(cv.encode(x)) for x in to_members), 160*l + 640)
 
@@ -166,10 +180,24 @@ class Scheme(unittest.TestCase):
         self.assertEqual(scheme.arb_check_failure(self.pp, self.apk, beta), "V1")
 
     def test_s_is_zero(self) -> None:
-        beta = self.beta
-        empty = replace(beta, ct=zipe.ciphertext(beta.mpk, encode(self.sender, 1), 0),
-                        pi=Proof(replace(beta.pi.witness, s=0)))
+        x = encode(self.sender, 1)
+        draft = scheme.prepare(self.pp, self.mpk, self.sigma, self.keys[self.sender], x)
+        stmt = replace(draft.stmt, ct=zipe.ciphertext(draft.mpk, x, 0))
+        pi = prove(self.pp, stmt, replace(draft.witness, s=0), strict=False)
+        self.assertTrue(verify(self.pp, stmt, pi))
+        empty = replace(draft, stmt=stmt).broadcast(pi)
         self.assertEqual(scheme.check_failure(self.pp, empty.mpk, empty), "V0")
+
+    def test_proof(self) -> None:
+        # the real transcript on a real curve: 9l + 8 field elements, bound to the statement
+        pi = self.beta.pi
+        assert isinstance(pi, Proof)
+        stmt = scheme.statement(self.beta.mpk, self.beta)
+        self.assertEqual(pi.field_elements(), 9*self.pp.l + 8)
+        self.assertTrue(verify(self.pp, stmt, pi))
+        self.assertFalse(verify(self.pp, stmt, replace(pi, c=pi.c + 1)))
+        self.assertFalse(verify(self.pp, replace(stmt, pk=stmt.pk.scaled(2)), pi))
+        self.assertEqual(sum(len(self.pp.curve.encode(s)) for s in (pi.c, *pi.common)) + 32*7*self.pp.l, 288*self.pp.l + 256)
 
     def test_colluding_arbitrator(self) -> None:
         # 5.7 on a real curve: the arbitrator certifies W_i + [delta_i]U with <delta, y_00> = 0

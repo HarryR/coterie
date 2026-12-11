@@ -1,0 +1,20 @@
+# An interoperability check, not an implementation: it prints what arkworks itself returns so
+# that compare.py can hold the Python package to it. Run with `make experiments-arkworks`.
+[package]
+name = "arkcheck"
+version = "0.1.0"
+description = "Prints arkworks' own encodings on BN254 and BLS12-381, for comparison with the coterie package"
+edition = "2021"
+license = "MIT"
+authors = ["HarryR"]
+publish = false
+
+[dependencies]
+ark-bn254 = "0.5"
+ark-bls12-381 = "0.5"
+ark-ec = "0.5"
+ark-ff = "0.5"
+ark-serialize = "0.5"
+
+[profile.release]
+opt-level = 3

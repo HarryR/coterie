@@ -1,22 +1,19 @@
 PANDOC ?= pandoc
 PDF_ENGINE ?= pdflatex
-PDF_INPUTS = DRAFTv2.md references.bib alphabetic.csl Makefile
-PDF_FLAGS = --pdf-engine="$(PDF_ENGINE)" --shift-heading-level-by=-1 \
-	--bibliography=references.bib --csl=alphabetic.csl --citeproc \
-	--metadata=link-citations:true --variable=papersize:a4
+PDF_INPUTS = README.md references.bib ieee-alphabetic.csl ref-footnotes.lua pdf-layout.lua header.tex Makefile
+PDF_FLAGS = --pdf-engine="$(PDF_ENGINE)" --shift-heading-level-by=-1 --number-sections \
+	--bibliography=references.bib --csl=ieee-alphabetic.csl --citeproc \
+	--lua-filter=ref-footnotes.lua --lua-filter=pdf-layout.lua --include-in-header=header.tex \
+	--variable=colorlinks:true --variable=linkcolor:coterielink \
+	--variable=citecolor:coterielink --variable=urlcolor:coterielink \
+	--metadata=link-citations:true --variable=papersize:a4 --variable=geometry:margin=16mm
 
 .PHONY: pdf two-column clean
-pdf: DRAFTv2.pdf
-two-column: DRAFTv2-two-column.pdf
+pdf two-column: README.pdf
 
 .DELETE_ON_ERROR:
-DRAFTv2.pdf: $(PDF_INPUTS)
-	$(PANDOC) "$<" --output="$@" $(PDF_FLAGS) --variable=fontsize:11pt \
-		--variable=geometry:"hmargin=28mm,vmargin=25mm"
-
-DRAFTv2-two-column.pdf: $(PDF_INPUTS) pdf-layout.lua
-	$(PANDOC) "$<" --output="$@" $(PDF_FLAGS) --lua-filter=pdf-layout.lua \
-		--variable=geometry:margin=16mm
+README.pdf: $(PDF_INPUTS)
+	$(PANDOC) "$<" --output="$@" $(PDF_FLAGS)
 
 clean:
-	$(RM) DRAFTv2.pdf DRAFTv2-two-column.pdf
+	$(RM) README.pdf

@@ -1,10 +1,10 @@
-# DRAFTv2.md sections 2.1 and 2.2: the base layer, and checking a key against the public key.
+# paper/README.md sections 2.1 and 2.2: the base layer, and checking a key against the public key.
 # Run from sketch/:  make test
 import itertools
 import unittest
 from dataclasses import replace
-from coterie import zipe
-from coterie.zipe import MPK, inner
+from coterie.hazmat import zipe
+from coterie.hazmat.zipe import MPK, inner
 from tests.support import symbolic_params
 
 N = 3
@@ -39,6 +39,32 @@ class BaseLayer(unittest.TestCase):
         ct, K = zipe.enc(self.pp, self.mpk, x, s=s)
         E = zipe.e(self.pp, key.K0, zipe.scale(self.mpk.U, s))
         self.assertEqual(zipe.dec(self.pp, key, ct), K / E**inner(x, y))
+
+    def test_pairing_product(self) -> None:
+        # the product a backend computes with one final exponentiation is the product of the pairings
+        cv = self.pp.curve
+        terms = [(cv.G1*cv.random_scalar(), cv.G2*cv.random_scalar()) for _ in range(3)]
+        expected = cv.pairing(*terms[0]) * cv.pairing(*terms[1]) * cv.pairing(*terms[2])
+        self.assertEqual(cv.pairing_product(terms), expected)
+        a = cv.random_scalar(nonzero=True)
+        self.assertTrue(cv.pairing_check([(cv.G1*a, cv.G2), (-cv.G1, cv.G2*a)]))
+        self.assertFalse(cv.pairing_check([(cv.G1*a, cv.G2), (cv.G1, cv.G2*a)]))
+
+    def test_shifting_a_ciphertext_shifts_every_decryption(self) -> None:
+        # Ciphertexts are malleable. Adding [d](A, W_1, ..., W_n) multiplies what EVERY key
+        # decrypts by e(G1, T)^d, which whoever shifted it knows: the key equation, per key.
+        # So a relay can make a member compute K * (a known factor) for someone else's K.
+        cv = self.pp.curve
+        d = cv.random_scalar('d', nonzero=True)
+        x = [1, -1, 0]
+        ct, K = zipe.enc(self.pp, self.mpk, x)
+        shifted = replace(ct, C0=zipe.add(ct.C0, zipe.scale(self.mpk.A, d)),
+                          C=tuple(zipe.add(C_i, zipe.scale(W_i, d)) for C_i, W_i in zip(ct.C, self.mpk.W)))
+        factor = cv.pairing(cv.G1, self.mpk.T)**d
+        for y in [(1, 1, 0), (0, 1, 1), (1, 0, 1)]:             # one that decrypts, two that do not
+            key = zipe.keygen(self.pp, self.msk, y)
+            self.assertEqual(zipe.dec(self.pp, key, shifted), zipe.dec(self.pp, key, ct) * factor)
+        self.assertEqual(zipe.dec(self.pp, zipe.keygen(self.pp, self.msk, (1, 1, 0)), ct), K)
 
     def test_two_failing_keys_do_not_pool(self) -> None:
         # neither key matches x, their sum would: the product of what they decrypt is not K^2

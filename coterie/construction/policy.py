@@ -1,4 +1,4 @@
-# paper/DRAFTv2.md sections 3.2 and 4.1: encoding a subtree, and the counting table.
+# paper/README.md sections 3.2 and 4.1: encoding a subtree, and the counting table.
 #
 # Members are the leaves of a binary tree. An id is l bits read from the root, and a member
 # may only address subtrees on their own path.
@@ -9,7 +9,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
-from .curve import Scalar
+from ..hazmat.curve import Scalar
 
 Id = tuple[int, ...]            # the bits of a member's id
 Mask = tuple[bool, ...]         # which id bits a sender pins

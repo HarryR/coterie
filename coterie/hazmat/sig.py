@@ -1,4 +1,4 @@
-# paper/DRAFTv2.md section 2.3: the arbitrator's certificate.
+# paper/README.md section 2.3: the arbitrator's certificate.
 #
 # Signatures on equivalence classes, ePrint 2014/944 (Fuchsbauer, Hanser, Slamanig), with the
 # groups arranged so the message is a vector M in G2^h. A signature on M can be adapted by
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Sequence
 from .curve import G1Point, G2Point, Scalar
 from .params import Params
-from .zipe import product, total
+from .zipe import total
 
 SigningKey = tuple[Scalar, ...]         # ask = (alpha_1, ..., alpha_h)
 VerifyKey = tuple[G1Point, ...]         # apk = (X_1, ..., X_h)
@@ -45,9 +45,9 @@ def verify(pp: Params, apk: VerifyKey, M: Message, sigma: Signature) -> bool:
     # under any key
     if len(M) != len(apk) or any(M_i.is_identity() for M_i in M) or sigma.Y1.is_identity():     # 1
         return False
-    if product(cv.pairing(X_i, M_i) for X_i, M_i in zip(apk, M)) != cv.pairing(sigma.Y1, sigma.Z):  # 2
+    if not cv.pairing_check([(-sigma.Y1, sigma.Z), *zip(apk, M)]):              # 2
         return False
-    if cv.pairing(sigma.Y1, cv.G2) != cv.pairing(cv.G1, sigma.Y2):              # 3
+    if not cv.pairing_check([(sigma.Y1, cv.G2), (-cv.G1, sigma.Y2)]):           # 3
         return False
     return True                                                                 # 4
 
