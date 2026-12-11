@@ -18,7 +18,7 @@ def suite_id(curve: Curve, l: int, policy: bytes = b"subtree") -> bytes:
 class Params:
     curve: Curve        # the pairing e: G1 x G2 -> GT, its generators, sampling and hashing
     l: int              # number of id bits
-    suite: bytes        # suite_id(curve, l): the prefix of every domain-separation tag
+    suite: bytes        # suite_id(curve, l): the prefix of every domain-separation label
     H: G1Point          # second base for the bit commitments (2.4): hashed to the curve, so
                         # nobody knows its discrete log and it is unrelated to any issuer's key
 
@@ -28,8 +28,8 @@ class Params:
         return self.l + 1
 
 
-    def tag(self, name: bytes) -> bytes:
-        """The domain-separation tag for one use of a hash under this suite."""
+    def label(self, name: bytes) -> bytes:
+        """The domain-separation label for one use of a hash under this suite."""
         return self.suite + b"/" + name
 
 

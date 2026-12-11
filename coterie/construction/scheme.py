@@ -8,7 +8,7 @@
 # Broadcast, Check and Receive take the proof system as a parameter. The scheme's own is the
 # subtree proof of proof.py; a policy whose transcript is not written passes a stand-in.
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Sequence
 from ..hazmat import sig, zipe
 from ..hazmat.curve import FieldElement, G1Point, G2Point, GTPoint, Scalar
@@ -58,13 +58,22 @@ class Draft:
     mpk: MPK                        # mpk'
     sigma: sig.Signature | None     # sigma'
     stmt: Statement                 # with mpk' as its public key
-    witness: Witness
-    K: GTPoint                      # the derived point
-    key: bytes                      # KDF(K)
+    witness: Witness = field(repr=False)
+    K: GTPoint = field(repr=False)  # the derived point
+    key: bytes = field(repr=False)  # KDF(K)
 
     def broadcast(self, pi: SenderProof) -> Broadcast:
         st = self.stmt
         return Broadcast(mpk=self.mpk, sigma=self.sigma, ct=st.ct, K0=st.K0, K1=st.K1, P=st.P, Q=st.Q, S=st.S, pi=pi)
+
+    def finish(self, pp: Params, *, tag: bytes = b"", proofs: ProofSystem = SUBTREE) -> Broadcast:
+        """Steps 6 and 7 of Broadcast: prove, with the proof bound to `tag`, and output.
+        A sender who needs `key` before it can say what to bind (an application encrypting its
+        message under the key) calls `prepare`, uses `key`, then calls this.
+
+        Call it ONCE per draft. Nothing here stops a second call, which would bind two tags
+        under one key; `coterie.roles.Sending.finish` enforces it for applications."""
+        return self.broadcast(proofs.prove(pp, replace(self.stmt, tag=tag), self.witness))     # 6, 7
 
 
 # ---- 3.1 Setup, certification, issuance ----
@@ -113,19 +122,20 @@ def accept_certificate(pp: Params, apk: sig.VerifyKey, mpk: MPK, sigma: sig.Sign
 # ---- 3.3 Broadcast ----
 
 def broadcast(pp: Params, mpk: MPK, sigma: sig.Signature | None, sk: SK, j: int, *,
-              proofs: ProofSystem = SUBTREE) -> tuple[Broadcast, bytes]:
+              proofs: ProofSystem = SUBTREE, tag: bytes = b"") -> tuple[Broadcast, bytes]:
     """Broadcast(mpk, sigma, sk, j) -> (beta, key), for the sender's issuer's mpk and its
     certificate sigma, the sender's key sk, and a depth j. A key encapsulation: beta goes to
     the arbitrator, and key is what the members of the addressed subtree will derive.
 
-    With no arbitrator there is no certificate: pass None, and send beta.for_members()."""
+    With no arbitrator there is no certificate: pass None, and send beta.for_members().
+    `tag` is bytes the sender's proof also covers; a verifier has to be given the same."""
     b = id_bits(sk.y)                                                           # 1. Encode
     if len(b) != pp.l or mpk.n != pp.n:
         raise ValueError(f"the key and the issuer's key must be for {pp.l} id bits")
     if not 0 <= j <= pp.l:
         raise ValueError(f"a depth is between 0 and {pp.l}")
     x = encode(b, j)
-    return broadcast_vector(pp, mpk, sigma, sk, x, proofs=proofs)
+    return broadcast_vector(pp, mpk, sigma, sk, x, proofs=proofs, tag=tag)
 
 def prepare(pp: Params, mpk: MPK, sigma: sig.Signature | None, sk: SK, x: Sequence[Scalar], *,
             sizes: Sequence[int] | None = None, z: Scalar | None = None, rho: FieldElement | None = None) -> Draft:
@@ -181,15 +191,14 @@ def prepare(pp: Params, mpk: MPK, sigma: sig.Signature | None, sk: SK, x: Sequen
 
 def broadcast_vector(pp: Params, mpk: MPK, sigma: sig.Signature | None, sk: SK, x: Sequence[Scalar], *,
                      sizes: Sequence[int] | None = None, z: Scalar | None = None,
-                     proofs: ProofSystem = SUBTREE) -> tuple[Broadcast, bytes]:
+                     proofs: ProofSystem = SUBTREE, tag: bytes = b"") -> tuple[Broadcast, bytes]:
     """Steps 2 to 7 of Broadcast for an encoded vector x: `prepare`, then prove and output."""
     draft = prepare(pp, mpk, sigma, sk, x, sizes=sizes, z=z)
-    pi = proofs.prove(pp, draft.stmt, draft.witness)                            # 6. Prove
-    return draft.broadcast(pi), draft.key                                       # 7. Output
+    return draft.finish(pp, tag=tag, proofs=proofs), draft.key              # 6. Prove, 7. Output
 
-def statement(pk: MPK, beta: Broadcast | Delivery) -> Statement:
-    """stmt for a broadcast, against the public key pk"""
-    return Statement(pk=pk, ct=beta.ct, K0=beta.K0, K1=beta.K1, P=beta.P, Q=beta.Q, S=beta.S)
+def statement(pk: MPK, beta: Broadcast | Delivery, tag: bytes = b"") -> Statement:
+    """stmt for a broadcast, against the public key pk, with the bytes its proof should cover"""
+    return Statement(pk=pk, ct=beta.ct, K0=beta.K0, K1=beta.K1, P=beta.P, Q=beta.Q, S=beta.S, tag=tag)
 
 
 # ---- 3.4 Checking a broadcast ----
@@ -202,30 +211,33 @@ def v2(pp: Params, stmt: Statement) -> bool:
     cv, pk = pp.curve, stmt.pk
     return cv.pairing_check(pairs(stmt.K1, pk.A) + [(-cv.G1, pk.T + stmt.S)] + pairs(neg(stmt.K0), committed(stmt)))
 
-def check_failure(pp: Params, pk: MPK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE) -> str | None:
-    """The first step of Check that rejects: "V0", "V2", "V3", or None if it accepts."""
+def check_failure(pp: Params, pk: MPK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE,
+                  tag: bytes = b"") -> str | None:
+    """The first step of Check that rejects: "V0", "V2", "V3", or None if it accepts. A proof
+    made for another tag fails (V3)."""
     if beta.ct.C0[0].is_identity():                                             # 1 (V0)
         return "V0"
-    stmt = statement(pk, beta)                                                  # 3
+    stmt = statement(pk, beta, tag)                                           # 3
     if not v2(pp, stmt):                                                        # 2 (V2)
         return "V2"
     if not proofs.verify(pp, stmt, beta.pi):                                    # 4 (V3)
         return "V3"
     return None                                                                 # 5
 
-def check(pp: Params, pk: MPK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE) -> bool:
+def check(pp: Params, pk: MPK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE, tag: bytes = b"") -> bool:
     """Check(pk, beta) -> ok or bottom"""
-    return check_failure(pp, pk, beta, proofs=proofs) is None
+    return check_failure(pp, pk, beta, proofs=proofs, tag=tag) is None
 
-def arb_check_failure(pp: Params, apk: sig.VerifyKey, beta: Broadcast, *, proofs: ProofSystem = SUBTREE) -> str | None:
+def arb_check_failure(pp: Params, apk: sig.VerifyKey, beta: Broadcast, *, proofs: ProofSystem = SUBTREE,
+                      tag: bytes = b"") -> str | None:
     """The first step of ArbCheck that rejects: "V1", or one of Check's."""
     if beta.sigma is None or not sig.verify(pp, apk, beta.mpk.vector(), beta.sigma):    # 1 (V1)
         return "V1"
-    return check_failure(pp, beta.mpk, beta, proofs=proofs)                     # 2
+    return check_failure(pp, beta.mpk, beta, proofs=proofs, tag=tag)        # 2
 
-def arb_check(pp: Params, apk: sig.VerifyKey, beta: Broadcast, *, proofs: ProofSystem = SUBTREE) -> bool:
+def arb_check(pp: Params, apk: sig.VerifyKey, beta: Broadcast, *, proofs: ProofSystem = SUBTREE, tag: bytes = b"") -> bool:
     """ArbCheck(apk, beta) -> ok or bottom"""
-    return arb_check_failure(pp, apk, beta, proofs=proofs) is None
+    return arb_check_failure(pp, apk, beta, proofs=proofs, tag=tag) is None
 
 
 # ---- 3.5 Receive, and check ----
@@ -235,8 +247,8 @@ class Trial:
     """What a member gets from the ciphertext alone, before looking at anything else: steps 1
     and 2 of Receive up to the comparison. `A1` is the A_1' this member expects to see if the
     broadcast is for them."""
-    rho: Scalar
-    key: bytes
+    rho: Scalar = field(repr=False)
+    key: bytes = field(repr=False)
     A1: G2Point
 
 def trial(pp: Params, mpk: MPK, sk: SK, ct: Ciphertext, *, C_y: Vec2 | None = None) -> Trial:
@@ -246,35 +258,49 @@ def trial(pp: Params, mpk: MPK, sk: SK, ct: Ciphertext, *, C_y: Vec2 | None = No
     rho, key = derive(pp, K_hat)                # K^ is encoded once, for H_rho and for KDF
     return Trial(rho=rho, key=key, A1=mpk.A[0]*rho)
 
-def complete(pp: Params, mpk: MPK, t: Trial, beta: Delivery, proofs: ProofSystem = SUBTREE) -> tuple[bytes | None, str | None]:
-    """The rest of Receive, given the trial: (key, None), or (None, why not)."""
+def accept(pp: Params, mpk: MPK, t: Trial, beta: Delivery, proofs: ProofSystem = SUBTREE,
+           tag: bytes = b"") -> tuple[Statement | None, str | None]:
+    """The rest of Receive, given the trial: (the statement that was verified, None), or
+    (None, why not). The statement is against this member's own [rho]mpk; statements a sender
+    proves about its broadcast afterwards (coterie.construction.gauge) are checked against it."""
     if t.A1 != beta.A1:
         return None, "miss"
     # 3. Recompute the public key
     pk = mpk.scaled(t.rho, A1=t.A1)             # 2l + 6 more exponentiations: A1 is reused
     # 4. Check
-    failure = check_failure(pp, pk, beta, proofs=proofs)
+    failure = check_failure(pp, pk, beta, proofs=proofs, tag=tag)
     if failure is not None:
         return None, failure
-    # 5. Output
-    return t.key, None
+    return statement(pk, beta, tag), None
 
-def _receive(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, proofs: ProofSystem) -> tuple[bytes | None, str | None]:
+def complete(pp: Params, mpk: MPK, t: Trial, beta: Delivery, proofs: ProofSystem = SUBTREE,
+             tag: bytes = b"") -> tuple[bytes | None, str | None]:
+    """The rest of Receive, given the trial: (key, None), or (None, why not)."""
+    stmt, failure = accept(pp, mpk, t, beta, proofs, tag)
+    return (t.key if stmt is not None else None), failure                       # 5. Output
+
+def _receive(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, proofs: ProofSystem,
+             tag: bytes = b"") -> tuple[bytes | None, str | None]:
     if isinstance(beta, Broadcast):
         beta = beta.for_members()               # a member reads nothing else of it
-    return complete(pp, mpk, trial(pp, mpk, sk, beta.ct), beta, proofs)
+    return complete(pp, mpk, trial(pp, mpk, sk, beta.ct), beta, proofs, tag)
 
-def receive(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE) -> bytes | None:
+def receive(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE,
+            tag: bytes = b"") -> bytes | None:
     """Receive(mpk, sk, beta) -> key or bottom, for the member's own issuer's mpk and their key.
 
     Takes a whole broadcast or the member's form of one; it reads only the latter. Step 2
     uses one element, A_1' = [H_rho(K)]A_1, and only to drop the broadcasts that are not for
     this member: one exponentiation in G2. Everything the member concludes comes from step 4,
     which runs Check against their own [rho]mpk. They do not run (V1): the arbitrator's
-    certificate tells a member nothing about their own issuer (5.7)."""
-    return _receive(pp, mpk, sk, beta, proofs)[0]
+    certificate tells a member nothing about their own issuer (5.7).
 
-def receive_failure(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE) -> str | None:
+    `tag` is what the sender's proof must also cover: the key comes out only if the sender
+    used exactly this tag."""
+    return _receive(pp, mpk, sk, beta, proofs, tag)[0]
+
+def receive_failure(pp: Params, mpk: MPK, sk: SK, beta: Broadcast | Delivery, *, proofs: ProofSystem = SUBTREE,
+                    tag: bytes = b"") -> str | None:
     """Why Receive rejects: "miss" if the broadcast is not for this member, or one of Check's
     steps; None if it outputs the key."""
-    return _receive(pp, mpk, sk, beta, proofs)[1]
+    return _receive(pp, mpk, sk, beta, proofs, tag)[1]

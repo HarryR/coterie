@@ -23,3 +23,28 @@
 % The two-column layout filter opens the multicolumn environments.
 \usepackage{multicol}
 \setlength{\columnsep}{7mm}
+
+% One design size per Latin Modern face. Latin Modern ships a separate font for each optical
+% size (Roman at 5, 6, 7, 8, 9, 10, 12 and 17pt, and so on), and each one used is embedded.
+% Scaling the 10pt design instead embeds one program per face: about 450 kB in place of 720 kB.
+\makeatletter
+\input{t1lmr.fd}\input{t1lmss.fd}\input{t1lmtt.fd}\input{ot1lmr.fd}\input{ot1lmss.fd}
+\input{omllmm.fd}\input{omslmsy.fd}\input{omxlmex.fd}
+\makeatother
+\DeclareFontShape{T1}{lmr}{m}{n}{<-> ec-lmr10}{}
+\DeclareFontShape{T1}{lmr}{m}{it}{<-> ec-lmri10}{}
+\DeclareFontShape{T1}{lmr}{m}{sl}{<-> ec-lmro10}{}
+\DeclareFontShape{T1}{lmr}{b}{n}{<-> ec-lmbx10}{}
+\DeclareFontShape{T1}{lmr}{bx}{n}{<-> ec-lmbx10}{}
+\DeclareFontShape{T1}{lmr}{bx}{it}{<-> ec-lmbxi10}{}
+\DeclareFontShape{T1}{lmss}{m}{n}{<-> ec-lmss10}{}
+\DeclareFontShape{T1}{lmtt}{m}{n}{<-> ec-lmtt10}{}
+\DeclareFontShape{OT1}{lmr}{m}{n}{<-> rm-lmr10}{}
+\DeclareFontShape{OT1}{lmr}{bx}{n}{<-> rm-lmbx10}{}
+\DeclareFontShape{OT1}{lmss}{m}{n}{<-> rm-lmss10}{}
+\DeclareFontShape{OML}{lmm}{m}{it}{<-> lmmi10}{}
+\DeclareFontShape{OML}{lmm}{b}{it}{<-> lmmib10}{}
+\DeclareFontShape{OMS}{lmsy}{m}{n}{<-> lmsy10}{}
+\DeclareFontShape{OMS}{lmsy}{b}{n}{<-> lmbsy10}{}
+\DeclareFontShape{OMX}{lmex}{m}{n}{<-> lmex10}{}
+\AtBeginDocument{\DeclareFontFamily{U}{msb}{}\DeclareFontShape{U}{msb}{m}{n}{<-> msbm10}{}}

@@ -267,10 +267,10 @@ class SymbolicCurve(Curve):
         assert isinstance(P, G1Element) and isinstance(Q, G2Element)
         return pairing(P, Q)
 
-    def hash_to_g1(self, tag: bytes) -> G1Element:
-        if tag not in self._bases:
-            self._bases[tag] = G1Element(secret('h'))
-        return self._bases[tag]
+    def hash_to_g1(self, label: bytes) -> G1Element:
+        if label not in self._bases:
+            self._bases[label] = G1Element(secret('h'))
+        return self._bases[label]
 
     @classmethod
     def _key(cls, element: Element | Scalar) -> tuple[str, Symbolic]:
@@ -280,8 +280,8 @@ class SymbolicCurve(Curve):
             raise TypeError(f"a point of another curve: {element!r}")
         return ('Z', canonical(element))
 
-    def hash_to_scalar(self, tag: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
-        key = (tag, b"nonzero" if nonzero else b"field", *(p if isinstance(p, bytes) else self.encode(p) for p in parts))
+    def hash_to_scalar(self, label: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
+        key = (label, b"nonzero" if nonzero else b"field", *(p if isinstance(p, bytes) else self.encode(p) for p in parts))
         if key not in self._oracle:
             self._oracle[key] = secret('rho' if nonzero else 'c')
         return self._oracle[key]

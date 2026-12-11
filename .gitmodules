@@ -1,0 +1,3 @@
+[submodule "proofs/fsec"]
+	path = proofs/fsec
+	url = https://github.com/jjanku/fsec.git

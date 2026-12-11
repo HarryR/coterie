@@ -147,12 +147,12 @@ class BLS12_381(_py_ecc.PyEccCurve):
                 f = f * bls.pairing(Q.pt, P.pt, final_exponentiate=False)
         return GT(bls.final_exponentiate(f))
 
-    def hash_to_g1(self, tag: bytes) -> G1:
+    def hash_to_g1(self, label: bytes) -> G1:
         """RFC 9380 hash to G1 (simplified SWU, SHA-256), which also clears the cofactor."""
-        if tag not in self._bases:
+        if label not in self._bases:
             # py_ecc annotates the third argument as a hash object; it takes the constructor
-            self._bases[tag] = G1(hash_to_G1(tag, b"coterie/bls12-381/hash_to_g1", hashlib.sha256))    # type: ignore[arg-type]
-        return self._bases[tag]
+            self._bases[label] = G1(hash_to_G1(label, b"coterie/bls12-381/hash_to_g1", hashlib.sha256))    # type: ignore[arg-type]
+        return self._bases[label]
 
     # G1 and G2: the compressed encoding standard for this curve, 48 and 96 bytes.
     # GT: the canonical form, 576 bytes: the element raised to GT_MULTIPLE, its twelve tower

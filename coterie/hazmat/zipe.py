@@ -7,7 +7,7 @@
 # That the paper's reductions carry over under those two changes is argued in the write-up's
 # appendix (weak attribute hiding with T public, one challenge, adaptive key queries), which
 # also supplies the step the paper states without proof (its Lemma 2). That argument has had
-# one independent check (review/c1_cgw_transfer.py) and no external review. Everything built
+# one independent check (proofs/checks/base_scheme_transfer.py) and no external review. Everything built
 # on the base scheme is conditional on it.
 #
 # Names and numbered steps are the draft's: lowercase for scalars, uppercase for points.
@@ -18,7 +18,7 @@
 from __future__ import annotations
 import functools
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Sequence, TypeVar
 from .curve import G1Point, G2Point, GTPoint, Point, Scalar
 from .params import Params
@@ -99,9 +99,10 @@ def _mat_T_vec(m: Mat, v: Vec) -> Vec:
 
 @dataclass(frozen=True)
 class MSK:
-    k: Vec
-    v: Vec
-    omega: tuple[Mat, ...]              # omega_1, ..., omega_n
+    # secret: none of it is printed
+    k: Vec = field(repr=False)
+    v: Vec = field(repr=False)
+    omega: tuple[Mat, ...] = field(repr=False)      # omega_1, ..., omega_n
 
 @dataclass(frozen=True)
 class MPK:
@@ -134,8 +135,8 @@ class MPK:
 @dataclass(frozen=True)
 class SK:
     y: tuple[Scalar, ...]
-    K0: Vec1                            # [v r]G1
-    K1: Vec1                            # [k + (sum y_i omega_i) v r]G1
+    K0: Vec1 = field(repr=False)        # [v r]G1                               secret: not printed
+    K1: Vec1 = field(repr=False)        # [k + (sum y_i omega_i) v r]G1         secret: not printed
 
 @dataclass(frozen=True)
 class Ciphertext:

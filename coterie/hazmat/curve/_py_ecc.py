@@ -104,11 +104,11 @@ class PyEccCurve(WireCurve):
     def is_zero(self, s: Scalar) -> bool:
         return self.Fr.to_int(s) == 0
 
-    def hash_to_scalar(self, tag: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> Fr:
-        # Injective in (range, tag, the ordered parts): every field is length-prefixed and the
+    def hash_to_scalar(self, label: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> Fr:
+        # Injective in (range, label, the ordered parts): every field is length-prefixed and the
         # number of parts is included
         domain = b"/hash_to_nonzero_scalar" if nonzero else b"/hash_to_scalar"
-        h = hashlib.sha512(b"coterie/" + self.name.encode() + domain + len(tag).to_bytes(2, 'little') + tag
+        h = hashlib.sha512(b"coterie/" + self.name.encode() + domain + len(label).to_bytes(2, 'little') + label
                            + len(parts).to_bytes(4, 'little'))
         for part in parts:
             data = part if isinstance(part, bytes) else self.encode(part)

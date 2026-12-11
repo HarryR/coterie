@@ -199,24 +199,24 @@ class BN254(_py_ecc.PyEccCurve):
                 f = f * bn.pairing(Q.pt, P.pt, final_exponentiate=False)
         return GT(bn.final_exponentiate(f))
 
-    def hash_to_g1(self, tag: bytes) -> G1:
+    def hash_to_g1(self, label: bytes) -> G1:
         """Try-and-increment: hash to an x, keep the first that is on y^2 = x^3 + 3. G1 has
         cofactor 1, so every point of the curve is in the group. Not constant time, which
         does not matter for a public parameter."""
-        if tag not in self._bases:
+        if label not in self._bases:
             counter = 0
             while True:
-                h = hashlib.sha512(b"coterie/bn254/hash_to_g1" + len(tag).to_bytes(2, 'little') + tag + counter.to_bytes(4, 'little')).digest()
+                h = hashlib.sha512(b"coterie/bn254/hash_to_g1" + len(label).to_bytes(2, 'little') + label + counter.to_bytes(4, 'little')).digest()
                 x = int.from_bytes(h[:48], 'little') % p
                 rhs = (x*x*x + 3) % p
                 y = pow(rhs, (p + 1)//4, p)             # p = 3 mod 4
                 if y*y % p == rhs:
                     if (h[63] & 1) != (y & 1):
                         y = p - y
-                    self._bases[tag] = G1((bn.FQ(x), bn.FQ(y), bn.FQ(1)))
+                    self._bases[label] = G1((bn.FQ(x), bn.FQ(y), bn.FQ(1)))
                     break
                 counter += 1
-        return self._bases[tag]
+        return self._bases[label]
 
     # G1 and G2: arkworks' compressed form (ark-serialize), checked against ark-bn254 itself by
     # `make experiments-arkworks`. There is no standard compressed form for this curve; this one is canonical

@@ -26,10 +26,10 @@ proofs behind it have had outside review. Only `coterie.suite` validates what it
 hazmat and construction follow the paper function by function, on objects that they trust.
 """
 from .roles import (Arbitrator, ArbitratorVerifier, CertifiedMembership, Issuer, Keyring, Malformed, Match,
-                    Membership, Rejected)
+                    Membership, Opened, Rejected, Sending, Shown)
 from .suite import Suite, bls12_381, bn254
 
 __all__ = ["bn254", "bls12_381", "Suite", "Issuer", "Arbitrator", "ArbitratorVerifier", "Membership",
-           "CertifiedMembership", "Keyring", "Match", "Malformed", "Rejected"]
+           "CertifiedMembership", "Keyring", "Match", "Sending", "Opened", "Shown", "Malformed", "Rejected"]
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

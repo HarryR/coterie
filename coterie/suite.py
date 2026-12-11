@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Sequence
 from .construction import scheme
 from .construction.policy import Id, key_vector
-from .construction.proof import BitProof, Proof
+from .construction.proof import BitProof, Proof, Statement
 from .construction.scheme import Broadcast, Delivery
 from .hazmat import sig
 from .hazmat.curve import G1Point, G2Point, Scalar, WireCurve
@@ -285,27 +285,50 @@ class Suite:
 
     # ---- the three things done with broadcasts, on bytes ----
 
-    def send(self, mpk: MPK, sk: SK, depth: int) -> tuple[bytes, bytes]:
-        """Broadcast with no arbitrator: (delivery, key)."""
-        beta, key = scheme.broadcast(self.pp, mpk, None, sk, depth)
-        return self.encode_delivery(beta.for_members()), key
+    # `tag` throughout: bytes the sender's proof also covers, normally the application's
+    # encrypted message. Whoever checks has to be given the same bytes; with others the proof
+    # fails. Empty when there is no tag.
 
-    def send_certified(self, certified: Certified, sk: SK, depth: int) -> tuple[bytes, bytes]:
+    def _begin(self, mpk: MPK, sk: SK, depth: int, certified: Certified | None = None) -> scheme.Draft:
+        """The first half of a broadcast: everything but the proof. The result holds the key and
+        the witness. Not public: nothing here stops a draft being finished twice, which would
+        put two tags under one key. Applications use `Membership.begin`, which finishes once."""
+        b = scheme.id_bits(sk.y)
+        if len(b) != self.pp.l or mpk.n != self.pp.n:
+            raise ValueError(f"the key and the issuer's key must be for {self.pp.l} id bits")
+        if not 0 <= depth <= self.pp.l:
+            raise ValueError(f"a depth is between 0 and {self.pp.l}")
+        if certified is not None and certified.mpk != mpk:
+            raise ValueError("the certificate is on another issuer key")
+        return scheme.prepare(self.pp, mpk, None if certified is None else certified.sigma, sk, scheme.encode(b, depth))
+
+    def _finish(self, draft: scheme.Draft, tag: bytes = b"") -> bytes:
+        """The second half: prove, bound to `tag`, and encode. A delivery if the broadcast
+        was begun without a certificate, else the certified broadcast."""
+        beta = draft.finish(self.pp, tag=tag)
+        return self.encode_delivery(beta.for_members()) if beta.sigma is None else self.encode_broadcast(beta)
+
+    def send(self, mpk: MPK, sk: SK, depth: int, tag: bytes = b"") -> tuple[bytes, bytes]:
+        """Broadcast with no arbitrator: (delivery, key)."""
+        draft = self._begin(mpk, sk, depth)
+        return self._finish(draft, tag), draft.key
+
+    def send_certified(self, certified: Certified, sk: SK, depth: int, tag: bytes = b"") -> tuple[bytes, bytes]:
         """Broadcast through an arbitrator: (broadcast, key). `strip` gives the delivery. Takes
         the result of `accept_certificate`, so an unchecked certificate cannot be sent under."""
-        beta, key = scheme.broadcast(self.pp, certified.mpk, certified.sigma, sk, depth)
-        return self.encode_broadcast(beta), key
+        draft = self._begin(certified.mpk, sk, depth, certified)
+        return self._finish(draft, tag), draft.key
 
-    def arbitrate_failure(self, apk: sig.VerifyKey, broadcast: bytes) -> str | None:
+    def arbitrate_failure(self, apk: sig.VerifyKey, broadcast: bytes, tag: bytes = b"") -> str | None:
         """ArbCheck on bytes: None if accepted, else "malformed" or the step that rejected."""
         try:
             beta = self.decode_broadcast(broadcast)
         except Malformed:
             return "malformed"
-        return scheme.arb_check_failure(self.pp, apk, beta)
+        return scheme.arb_check_failure(self.pp, apk, beta, tag=tag)
 
-    def arbitrate(self, apk: sig.VerifyKey, broadcast: bytes) -> bool:
-        return self.arbitrate_failure(apk, broadcast) is None
+    def arbitrate(self, apk: sig.VerifyKey, broadcast: bytes, tag: bytes = b"") -> bool:
+        return self.arbitrate_failure(apk, broadcast, tag) is None
 
     def _open(self, delivery: bytes) -> tuple[bytes, Ciphertext, bytes]:
         """What every trial of one delivery shares: A_1' as bytes, the ciphertext, validated,
@@ -316,36 +339,38 @@ class Suite:
         ct_end = self._g2 + self.ciphertext_size
         return delivery[:self._g2], self._decode_ciphertext(delivery[self._g2:ct_end]), delivery[ct_end:]
 
-    def _attempt(self, mpk: MPK, sk: SK, a1: bytes, ct: Ciphertext, rest: bytes, *,
-                 C_y: Vec2 | None = None) -> tuple[bytes | None, str | None]:
-        """One key against an opened delivery: (key, None), or (None, why not). The comparison
-        with A_1' is on encodings, which are canonical."""
+    def _attempt(self, mpk: MPK, sk: SK, a1: bytes, ct: Ciphertext, rest: bytes, *, tag: bytes = b"",
+                 C_y: Vec2 | None = None) -> tuple[bytes | None, str | None, Statement | None]:
+        """One key against an opened delivery: (key, None, the verified statement), or
+        (None, why not, None). The comparison with A_1' is on encodings, which are canonical."""
         t = scheme.trial(self.pp, mpk, sk, ct, C_y=C_y)
         if self.curve.encode(t.A1) != a1:
-            return None, "miss"
+            return None, "miss", None
         try:
             beta = self._decode_after_ciphertext(rest, t.A1, ct)
         except Malformed:
-            return None, "malformed"
-        return scheme.complete(self.pp, mpk, t, beta)
+            return None, "malformed", None
+        stmt, failure = scheme.accept(self.pp, mpk, t, beta, tag=tag)
+        return (t.key if stmt is not None else None), failure, stmt
 
-    def _receive(self, mpk: MPK, sk: SK, delivery: bytes) -> tuple[bytes | None, str | None]:
+    def _receive(self, mpk: MPK, sk: SK, delivery: bytes, tag: bytes = b"") -> tuple[bytes | None, str | None, Statement | None]:
         try:
             a1, ct, rest = self._open(delivery)
         except Malformed:
-            return None, "malformed"
-        return self._attempt(mpk, sk, a1, ct, rest)
+            return None, "malformed", None
+        return self._attempt(mpk, sk, a1, ct, rest, tag=tag)
 
-    def receive(self, mpk: MPK, sk: SK, delivery: bytes) -> bytes | None:
-        """Receive on bytes: the encapsulated key if this delivery is for the member and its
-        sender was authorised, checked against the member's own issuer's key; else None."""
-        return self._receive(mpk, sk, delivery)[0]
+    def receive(self, mpk: MPK, sk: SK, delivery: bytes, tag: bytes = b"") -> bytes | None:
+        """Receive on bytes: the encapsulated key if this delivery is for the member, its
+        sender was authorised and bound exactly `tag`, checked against the member's own
+        issuer's key; else None."""
+        return self._receive(mpk, sk, delivery, tag)[0]
 
-    def receive_failure(self, mpk: MPK, sk: SK, delivery: bytes) -> str | None:
+    def receive_failure(self, mpk: MPK, sk: SK, delivery: bytes, tag: bytes = b"") -> str | None:
         """Why `receive` gave None: "miss" (not for this member, the routine case), "malformed",
         or the step of Check that rejected. A failed check says which check failed and nothing
         about who caused it: a change made in transit to an honest delivery gives the same."""
-        return self._receive(mpk, sk, delivery)[1]
+        return self._receive(mpk, sk, delivery, tag)[1]
 
     # ---- what an application holds: see coterie/roles.py ----
 

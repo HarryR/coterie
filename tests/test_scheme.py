@@ -9,7 +9,7 @@ import itertools
 import unittest
 from dataclasses import replace
 from typing import cast
-from coterie.construction import scheme
+from coterie.construction import gauge, scheme
 from coterie.hazmat import sig, zipe
 from coterie.construction.policy import (DONT_CARE, PINNED_0, PINNED_1, SUBTREE_TABLE, Branch, Id, agrees, counts,
                             encode, encode_pinned, is_prefix, key_vector)
@@ -283,6 +283,109 @@ class Issuance(unittest.TestCase):
             self.assertEqual(cv.pairing(beta.sigma.Y1, beta.sigma.Z), expected * cv.pairing(cv.G1, M_[0])**mark)
 
 
+class Tag(unittest.TestCase):
+    """The sender's proof also covers bytes of the sender's choosing: normally the encrypted
+    message. Whoever proved the statement committed to them, and nobody else can swap them."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.pp = pp = symbolic_params(2)
+        cls.ask, cls.apk = scheme.arb_setup(pp)
+        cls.mpk, cls.msk = scheme.issuer_setup(pp)
+        cls.sigma = scheme.certify(pp, cls.ask, cls.mpk)
+        cls.sender, cls.reader = scheme.issue(pp, cls.msk, (0, 1)), scheme.issue(pp, cls.msk, (0, 0))
+
+    def test_only_the_bound_bytes_are_accepted(self) -> None:
+        pp = self.pp
+        beta, key = scheme.broadcast(pp, self.mpk, self.sigma, self.sender, 1, tag=b"message A")
+        self.assertEqual(scheme.receive(pp, self.mpk, self.reader, beta, tag=b"message A"), key)
+        for other in [b"message B", b"", b"message A "]:
+            self.assertEqual(scheme.receive_failure(pp, self.mpk, self.reader, beta, tag=other), "V3")
+            self.assertEqual(scheme.arb_check_failure(pp, self.apk, beta, tag=other), "V3")
+        self.assertTrue(scheme.arb_check(pp, self.apk, beta, tag=b"message A"))
+
+    def test_nothing_bound_is_the_empty_string(self) -> None:
+        pp = self.pp
+        beta, key = scheme.broadcast(pp, self.mpk, None, self.sender, 1)
+        self.assertEqual(scheme.receive(pp, self.mpk, self.reader, beta), key)
+        self.assertEqual(scheme.receive_failure(pp, self.mpk, self.reader, beta, tag=b"x"), "V3")
+
+    def test_binding_a_message_encrypted_under_the_key(self) -> None:
+        # the key exists before the proof does, so the proof can cover what was sealed with it
+        pp = self.pp
+        draft = scheme.prepare(pp, self.mpk, None, self.sender, encode((0, 1), 1))
+        sealed = b"sealed under " + draft.key
+        beta = draft.finish(pp, tag=sealed)
+        self.assertEqual(scheme.receive(pp, self.mpk, self.reader, beta, tag=sealed), draft.key)
+
+    def test_the_stand_in_proof_is_bound_too(self) -> None:
+        pp = self.pp
+        beta, key = scheme.broadcast(pp, self.mpk, None, self.sender, 1, proofs=SUBTREE_OPENED, tag=b"a")
+        self.assertEqual(scheme.receive(pp, self.mpk, self.reader, beta, proofs=SUBTREE_OPENED, tag=b"a"), key)
+        self.assertIsNone(scheme.receive(pp, self.mpk, self.reader, beta, proofs=SUBTREE_OPENED, tag=b"b"))
+
+
+class Gauge(unittest.TestCase):
+    """coterie/construction/gauge.py: statements a sender proves about its own broadcast. Each
+    verifies exactly when it is true, for every depth and level at three id bits."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.l = 3
+        cls.pp = pp = symbolic_params(cls.l)
+        cls.mpk, msk = scheme.issuer_setup(pp)
+        cls.sender = (1, 0, 1)
+        cls.sk = scheme.issue(pp, msk, cls.sender)
+
+    def test_reach(self) -> None:
+        pp, l, sender = self.pp, self.l, self.sender
+        for j in range(l + 1):
+            draft = scheme.prepare(pp, self.mpk, None, self.sk, encode(sender, j))
+            stmt, w = draft.stmt, draft.witness
+            for k in range(1, l + 1):
+                with self.subTest(depth=j, no_wider_than=k):
+                    proof = gauge.prove_no_wider(pp, stmt, w, k)
+                    self.assertEqual(gauge.verify_no_wider(pp, stmt, sender[k - 1], k, proof), j >= k)
+                    self.assertFalse(gauge.verify_no_wider(pp, stmt, 1 - sender[k - 1], k, proof))
+            for k in range(l):
+                with self.subTest(depth=j, at_least_as_wide_as=k):
+                    proof = gauge.prove_at_least_as_wide(pp, stmt, w, k)
+                    self.assertEqual(gauge.verify_at_least_as_wide(pp, stmt, k, proof), j <= k)
+
+    def test_origin(self) -> None:
+        pp, cv = self.pp, self.pp.curve
+        draft = scheme.prepare(pp, self.mpk, None, self.sk, encode(self.sender, 0))     # to everyone
+        openings = {}
+        for k in range(1, self.l + 1):
+            bits, T = openings[k] = gauge.open_origin(pp, draft.witness, k)
+            self.assertEqual(bits, self.sender[:k])
+            self.assertTrue(gauge.verify_origin(pp, draft.stmt, bits, T))
+            for i in range(k):                                      # no other prefix of that length
+                wrong = bits[:i] + (1 - bits[i],) + bits[i + 1:]
+                self.assertFalse(gauge.verify_origin(pp, draft.stmt, wrong, T))
+            self.assertFalse(gauge.verify_origin(pp, draft.stmt, bits, T + 1))
+        # one scalar per level: a longer opening does not shorten, and a shorter does not extend
+        bits, T = openings[self.l]
+        self.assertFalse(gauge.verify_origin(pp, draft.stmt, bits[:-1], T))
+        self.assertFalse(gauge.verify_origin(pp, draft.stmt, bits, openings[self.l - 1][1]))
+        self.assertFalse(gauge.verify_origin(pp, draft.stmt, (), T))
+        self.assertFalse(gauge.verify_origin(pp, draft.stmt, bits + (0,), T))
+        self.assertFalse(gauge.verify_origin(pp, draft.stmt, (2,) + bits[1:], T))
+        short = replace(draft.stmt, Q=draft.stmt.Q[:2])             # a statement with commitments missing
+        self.assertFalse(gauge.verify_origin(pp, short, *openings[2]))
+        # the scalar is the weighted sum of the per-bit openings, first bit heaviest
+        w, k = draft.witness, self.l
+        self.assertTrue(cv.is_zero(T - sum(t_i*2**(k - 1 - i) for i, t_i in enumerate(w.t[:k]))))
+
+    def test_a_proof_does_not_move_to_another_broadcast(self) -> None:
+        pp = self.pp
+        a = scheme.prepare(pp, self.mpk, None, self.sk, encode(self.sender, 2))
+        b = scheme.prepare(pp, self.mpk, None, self.sk, encode(self.sender, 2))
+        proof = gauge.prove_no_wider(pp, a.stmt, a.witness, 2)
+        self.assertTrue(gauge.verify_no_wider(pp, a.stmt, self.sender[1], 2, proof))
+        self.assertFalse(gauge.verify_no_wider(pp, b.stmt, self.sender[1], 2, proof))
+
+
 class SenderProof(unittest.TestCase):
     """2.6 and the transcript appendix: the proof that travels in a broadcast."""
 
@@ -424,7 +527,7 @@ class Suite(unittest.TestCase):
 
     def test_suite_id(self) -> None:
         self.assertEqual(symbolic_params(3).suite, b"coterie/v0/symbolic/subtree/l=3")
-        self.assertEqual(symbolic_params(3).tag(b"H_rho"), b"coterie/v0/symbolic/subtree/l=3/H_rho")
+        self.assertEqual(symbolic_params(3).label(b"H_rho"), b"coterie/v0/symbolic/subtree/l=3/H_rho")
 
     def test_another_id_length_is_another_domain(self) -> None:
         # one curve object, so the two share every oracle and differ only by the suite

@@ -10,6 +10,13 @@
 # implementation can check [rho]mpk, the ciphertext for (x, s), the blinded key, the proof and
 # both verifiers' checks before its target-group encoding agrees with ours.
 #
+# The gauge vectors (coterie-v0-<curve>-subtree-l3-gauges.json) are a second deployment, at three
+# id bits, in which one member broadcasts to every depth with a non-empty tag. Each case has
+# every gauge that is true of that broadcast, with what a recipient is shown, and gauges that
+# must be refused: reach proofs made for false statements and origin records for a wrong
+# prefix. Each case also gives the blinded public key, so the tag and the gauges can be checked
+# before an implementation's target-group encoding agrees with ours.
+#
 # Everything random is drawn from the seed, so the files can be regenerated exactly; another
 # implementation does not need the seed.
 #
@@ -19,10 +26,11 @@ import json
 from pathlib import Path
 from typing import Callable
 from coterie import suite as suites
-from coterie.construction import scheme
+from coterie.construction import gauge, scheme
 from coterie.construction.policy import encode
 from coterie.construction.proof import SUBTREE
 from coterie.hazmat.curve import FieldElement
+from coterie.roles import _AT_LEAST_AS_WIDE, _NO_WIDER
 from coterie.suite import Suite
 
 SEED = b"coterie test vector 1"
@@ -107,9 +115,77 @@ def build_tier1(curve: str) -> dict[str, str]:
         "delivery": su.strip(broadcast).hex(),
     }
 
+GAUGE_SEED = b"coterie test vector 2"
+GAUGE_L = 3
+GAUGE_SENDER = (0, 1, 1)
+GAUGE_MEMBERS = [(0, 1, 1), (0, 1, 0), (0, 0, 0), (1, 0, 0)]       # the sender, then one member sharing 2, 1 and 0 bits
+
+def path_gauges(curve: str) -> Path:
+    return Path(__file__).parent / "vectors" / f"coterie-v0-{curve}-subtree-l{GAUGE_L}-gauges.json"
+
+def bitstring(bits: tuple[int, ...]) -> str:
+    return "".join(str(b) for b in bits)
+
+def build_gauges(curve: str) -> dict:
+    """Member 011 broadcasts to depths 0, 1, 2 and 3 through an arbitrator. The tag of each
+    broadcast is its true gauge records, one after another, in the order listed."""
+    su = SUITES[curve](GAUGE_L, GAUGE_SEED)
+    pp, l = su.pp, GAUGE_L
+    issuer, arbitrator = su.create_issuer(), su.create_arbitrator()
+    certificate = arbitrator.certify(issuer.public_key)
+    credentials = {leaf: issuer.issue(leaf) for leaf in GAUGE_MEMBERS}
+    sender = su.accept_membership(issuer.public_key, credentials[GAUGE_SENDER], GAUGE_SENDER) \
+               .for_arbitrator(arbitrator.public_key, certificate)
+    cases = []
+    for depth in range(l + 1):
+        sending = sender.begin(depth)
+        stmt, w = sending._draft.stmt, sending._draft.witness
+        true: list[dict] = []
+        false: list[dict] = []
+        for k in range(1, l + 1):               # the construction proves on request; a false statement's proof does not verify
+            record = sending._equal_exponent(_NO_WIDER, k, gauge.prove_no_wider(pp, stmt, w, k))
+            (true if depth >= k else false).append({"kind": "no wider than", "level": k, "record": record.hex()})
+        for k in range(l):
+            record = sending._equal_exponent(_AT_LEAST_AS_WIDE, k, gauge.prove_at_least_as_wide(pp, stmt, w, k))
+            (true if depth <= k else false).append({"kind": "at least as wide as", "level": k, "record": record.hex()})
+        for k in range(1, l + 1):
+            record = sending.origin(k)
+            true.append({"kind": "origin", "level": k, "bits": bitstring(GAUGE_SENDER[:k]), "record": record.hex()})
+            at = 3 + (k + 7)//8 - 1             # the byte holding the last bit of the prefix: the same scalar, another prefix
+            wrong = record[:at] + bytes([record[at] ^ 1]) + record[at + 1:]
+            false.append({"kind": "origin", "level": k, "bits": bitstring(GAUGE_SENDER[:k - 1] + (1 - GAUGE_SENDER[k - 1],)),
+                          "record": wrong.hex()})
+        tag = b"".join(bytes.fromhex(g["record"]) for g in true)
+        broadcast = sending.finish(tag)
+        cases.append({
+            "depth": depth,
+            "accepted_by": [bitstring(m) for m in GAUGE_MEMBERS if m[:depth] == GAUGE_SENDER[:depth]],
+            "missed_by": [bitstring(m) for m in GAUGE_MEMBERS if m[:depth] != GAUGE_SENDER[:depth]],
+            "blinded_public_key": su.encode_public_key(stmt.pk).hex(),
+            "tag": tag.hex(),
+            "broadcast": broadcast.hex(),
+            "delivery": su.strip(broadcast).hex(),
+            "key": sending.key.hex(),
+            "gauges": true,
+            "refused_gauges": false,
+        })
+    return {
+        "suite": su.name,
+        "seed": GAUGE_SEED.decode(),
+        "commitment_base": su.curve.encode(pp.H).hex(),
+        "arbitrator_key": arbitrator.public_key.hex(),
+        "issuer_public_key": issuer.public_key.hex(),
+        "certificate": certificate.hex(),
+        "sender": bitstring(GAUGE_SENDER),
+        "member_keys": {bitstring(leaf): credentials[leaf].hex() for leaf in GAUGE_MEMBERS},
+        "cases": cases,
+    }
+
 if __name__ == "__main__":
     for curve in SUITES:
         path(curve).write_text(json.dumps(build(curve), indent=2) + "\n")
         print("wrote", path(curve))
         path_tier1(curve).write_text(json.dumps(build_tier1(curve), indent=2) + "\n")
         print("wrote", path_tier1(curve))
+        path_gauges(curve).write_text(json.dumps(build_gauges(curve), indent=2) + "\n")
+        print("wrote", path_gauges(curve))

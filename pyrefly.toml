@@ -3,3 +3,6 @@ python-interpreter-path = "../.venv/bin/python"
 # "." for the coterie package and tests. "experiments" because those scripts import each other
 # by bare name (g1broadcast imports testability), as they do when run as scripts.
 search-path = [".", "experiments"]
+# proofs/checks/ are standalone scripts that reach into the symbolic curve's internals and
+# build sympy systems; they are run by `make checks`, not type-checked.
+project-excludes = ["proofs/checks/**"]

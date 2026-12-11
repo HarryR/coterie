@@ -256,6 +256,74 @@ class Vectors(unittest.TestCase):
         self.assertEqual(su.receive_failure(mpk, sender, h(stored["delivery"])), "miss")
         self.assertEqual(make_vectors.build_tier1(curve), stored)
 
+    def check_gauges(self, curve: str) -> None:
+        """The gauge vectors: a tagged broadcast to every depth, the gauges true of it, and
+        gauges that must be refused."""
+        from coterie.roles import Shown
+        stored = json.loads(make_vectors.path_gauges(curve).read_text())
+        su = make_vectors.SUITES[curve](make_vectors.GAUGE_L, None)
+        pp, h = su.pp, bytes.fromhex
+        self.assertEqual(stored["suite"], su.name)
+        self.assertEqual(su.curve.encode(pp.H), h(stored["commitment_base"]))
+        issuer_key = h(stored["issuer_public_key"])
+        members = {leaf: su.accept_membership(issuer_key, h(key), tuple(int(c) for c in leaf))
+                   for leaf, key in stored["member_keys"].items()}
+        members[stored["sender"]].for_arbitrator(h(stored["arbitrator_key"]), h(stored["certificate"]))
+        arbitrator = su.arbitrator_verifier(h(stored["arbitrator_key"]))
+        cases = stored["cases"]
+        self.assertEqual([case["depth"] for case in cases], list(range(make_vectors.GAUGE_L + 1)))
+        for at, case in enumerate(cases):
+            tag, delivery, broadcast = h(case["tag"]), h(case["delivery"]), h(case["broadcast"])
+            other = cases[(at + 1) % len(cases)]                    # another broadcast by the same sender
+            expected = [Shown(g["kind"], g["level"], tuple(int(c) for c in g["bits"]) if "bits" in g else None)
+                        for g in case["gauges"]]
+            self.assertEqual(tag, b"".join(h(g["record"]) for g in case["gauges"]))
+            self.assertEqual(sorted(case["accepted_by"] + case["missed_by"]), sorted(members))
+            self.assertEqual(su.strip(broadcast), delivery)         # the relay's slice
+            blinded = su.decode_public_key(h(case["blinded_public_key"]))
+            self.assertEqual(su.curve.encode(blinded.A[0]), su._open(delivery)[0])  # the A_1' of the delivery
+            for leaf in case["missed_by"]:
+                self.assertEqual(members[leaf].receive_failure(delivery, tag), "miss")
+            # A proof check takes seconds on these backends, so one reader per case opens it: the
+            # member furthest from the sender that is still addressed. Over the four depths that
+            # is each member once.
+            reader = case["accepted_by"][-1]
+            with self.subTest(curve=curve, depth=case["depth"], reader=reader):
+                opened = members[reader].open(delivery, tag)
+                assert opened is not None
+                self.assertEqual(opened.key, h(case["key"]))
+                self.assertEqual(opened.shown(tag), expected)                       # all of them, in order
+                for g, shown in zip(case["gauges"], expected):                      # and each alone
+                    self.assertEqual(opened.shown(h(g["record"])), [shown])
+                for g in case["refused_gauges"]:
+                    self.assertIsNone(opened.shown(h(g["record"])), g)
+                for g in other["gauges"]:                                           # true of another broadcast
+                    self.assertIsNone(opened.shown(h(g["record"])), g)
+        self.assertEqual(sorted(case["accepted_by"][-1] for case in cases), sorted(members))
+        # once, on the first case: the arbitrator accepts with the tag, a member refuses without
+        # it, and with the blinded key given Check needs no encoding of G_T
+        case = cases[0]
+        tag, delivery, broadcast = h(case["tag"]), h(case["delivery"]), h(case["broadcast"])
+        self.assertTrue(arbitrator.check(broadcast, tag))
+        self.assertEqual(members[stored["sender"]].receive_failure(delivery), "V3")
+        blinded = su.decode_public_key(h(case["blinded_public_key"]))
+        self.assertTrue(scheme.check(pp, blinded, su.decode_delivery(delivery), tag=tag))
+        # the reach gauges that are true are exactly those the depth allows, and every origin level
+        for case in cases:
+            j, l = case["depth"], make_vectors.GAUGE_L
+            kinds = [(g["kind"], g["level"]) for g in case["gauges"]]
+            self.assertEqual(kinds, [("no wider than", k) for k in range(1, j + 1)]
+                                    + [("at least as wide as", k) for k in range(j, l)]
+                                    + [("origin", k) for k in range(1, l + 1)])
+            self.assertEqual(len(case["gauges"]) + len(case["refused_gauges"]), 4*l)
+        self.assertEqual(make_vectors.build_gauges(curve), stored)
+
+    def test_bn254_gauges(self) -> None:
+        self.check_gauges("bn254")
+
+    def test_bls12_381_gauges(self) -> None:
+        self.check_gauges("bls12-381")
+
     def test_bn254(self) -> None:
         self.check("bn254")
 

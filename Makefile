@@ -5,16 +5,22 @@
 pdf:
 	$(MAKE) -C paper pdf
 
+.PHONY: proofs
+proofs:
+	$(MAKE) -C proofs check
+
 # ---- the coterie package: the model of the write-up ----
 # the project venv has everything: sympy (symbolic curve), py_ecc (bn254), numpy (the
 # generic-group checks) and setuptools (the wheel)
 PYTHON ?= ../.venv/bin/python
 PYREFLY ?= ../.venv/bin/pyrefly
-# scripts that back individual claims of the draft; each asserts and exits non-zero on failure.
-# review/ and reference/ are not committed, so in a fresh clone only the experiments run.
+# scripts that back individual claims of the paper; each asserts and exits non-zero on failure.
+# proofs/checks/ holds the computed checks of the security arguments (proofs/README.md says which
+# claim each backs). review/ and reference/ are not committed, so a fresh clone skips them.
 # experiments/ is on the path for the scripts that import testability, and old/ for
 # reference/ka1779.py, which uses the first design's modules
 CHECKS = experiments/clearance.py experiments/dual.py experiments/gt_encoding.py \
+	$(sort $(wildcard proofs/checks/*.py)) \
 	$(sort $(wildcard review/*.py)) $(sort $(wildcard reference/*.py))
 # several minutes each
 SLOW_CHECKS = experiments/testability.py experiments/g1broadcast.py

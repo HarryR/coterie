@@ -108,11 +108,11 @@ class Curve(ABC):
         return self.pairing_product(terms).is_identity()
 
     @abstractmethod
-    def hash_to_g1(self, tag: bytes) -> G1Point:
+    def hash_to_g1(self, label: bytes) -> G1Point:
         """A point of G1 whose discrete log nobody knows."""
 
     @abstractmethod
-    def hash_to_scalar(self, tag: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
+    def hash_to_scalar(self, label: bytes, *parts: Element | Scalar | bytes, nonzero: bool = True) -> FieldElement:
         """A random oracle over an ordered list of points, scalars and byte strings, into
         Z_q^x, or into all of Z_q when `nonzero` is False. A point or scalar is hashed as its
         encoding, so passing the encoding instead gives the same value. The two ranges are

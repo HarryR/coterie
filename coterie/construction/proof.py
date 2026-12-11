@@ -14,7 +14,7 @@
 # the per-bit statements need something to open. The draft has one block; the functions take
 # the blocks explicitly so that policies with several can reuse them (experiments/dual.py).
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Sequence
 from ..hazmat.curve import FieldElement, G1Point, G2Point, Point, Scalar
 from ..hazmat.sigma import Equation, first_messages, holds, reconstruct
@@ -34,16 +34,23 @@ class Statement:
     P: tuple[Vec2, ...]             # one pair per block; the draft's P is the only one
     Q: tuple[G1Point, ...]
     S: G2Point
+    # The tag: bytes the proof is bound to, hashed into the challenge with the statement, normally the
+    # application's encrypted message. A proof for one value does not verify for another, so
+    # whoever proved the statement also committed to these bytes. Empty when there is no tag.
+    tag: bytes = b""
 
 @dataclass(frozen=True)
 class Witness:
-    """(s, mu, b_1..b_l, t_1..t_l, f, g)"""
-    s: Scalar
-    mu: tuple[Vec, ...]             # one pair per block
-    b: tuple[Scalar, ...]
-    t: tuple[Scalar, ...]
-    f: Vec
-    g: Vec
+    """(s, mu, b_1..b_l, t_1..t_l, f, g). All of it is secret to the sender and none of it is
+    printed here. The id bits are also the vector of the sender's own key, which that key's
+    holder may print (`SK.y`, `Membership.leaf`); what must not happen is that they appear
+    beside a broadcast."""
+    s: Scalar = field(repr=False)
+    mu: tuple[Vec, ...] = field(repr=False)         # one pair per block
+    b: tuple[Scalar, ...] = field(repr=False)
+    t: tuple[Scalar, ...] = field(repr=False)
+    f: Vec = field(repr=False)
+    g: Vec = field(repr=False)
 
 def blocks_of(sizes: Sequence[int]) -> tuple[range, ...]:
     """Consecutive ranges of coordinates with the given sizes."""
@@ -189,9 +196,9 @@ def statement_points(stmt: Statement) -> list[Point]:
 
 def challenge(pp: Params, stmt: Statement, commitments: Sequence[Point]) -> FieldElement:
     """The root challenge c: a hash to the WHOLE scalar field, zero included, of the suite's
-    proof tag, the entire statement, and every first message, common map first, then bit and
-    branch order. The dimensions are fixed by the suite, which names l."""
-    return pp.curve.hash_to_scalar(pp.tag(b"proof"), *statement_points(stmt), *commitments, nonzero=False)
+    proof label, the entire statement, the tag, and every first message, common
+    map first, then bit and branch order. The dimensions are fixed by the suite, which names l."""
+    return pp.curve.hash_to_scalar(pp.label(b"proof"), *statement_points(stmt), stmt.tag, *commitments, nonzero=False)
 
 def _commitments(pp: Params, stmt: Statement, pi: Proof) -> list[Point]:
     """Every first message, rebuilt from the responses and challenges as F(z) - [d]Y."""
@@ -293,15 +300,16 @@ SUBTREE = ProofSystem(name="subtree", prove=lambda pp, stmt, w: prove(pp, stmt, 
 
 @dataclass(frozen=True)
 class Opened(SenderProof):
-    """NOT a proof: the witness, in the clear."""
+    """NOT a proof: the witness, in the clear, with the bytes it was made for."""
     witness: Witness
+    tag: bytes = b""
 
 def opened(name: str, relations: Callable[[Params, Statement, Witness], bool]) -> ProofSystem:
     """A stand-in proof system for a policy whose transcript is not written: the "proof" is the
     witness and the verifier evaluates the policy's relations on it. It hides nothing and is for
     modelling what a verifier accepts."""
     def check(pp: Params, stmt: Statement, pi: SenderProof) -> bool:
-        return isinstance(pi, Opened) and relations(pp, stmt, pi.witness)
-    return ProofSystem(name=name, prove=lambda pp, stmt, w: Opened(witness=w), verify=check)
+        return isinstance(pi, Opened) and pi.tag == stmt.tag and relations(pp, stmt, pi.witness)
+    return ProofSystem(name=name, prove=lambda pp, stmt, w: Opened(witness=w, tag=stmt.tag), verify=check)
 
 SUBTREE_OPENED = opened("subtree, witness in the clear", subtree_relations)

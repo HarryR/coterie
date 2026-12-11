@@ -32,8 +32,8 @@ def kdf(pp: Params, K: GTPoint) -> bytes:
 
 
 def _h_rho(pp: Params, encoded_K: bytes) -> FieldElement:
-    return pp.curve.hash_to_scalar(pp.tag(b"H_rho"), encoded_K)
+    return pp.curve.hash_to_scalar(pp.label(b"H_rho"), encoded_K)
 
 
 def _kdf(pp: Params, encoded_K: bytes) -> bytes:
-    return hashlib.sha256(pp.tag(b"KDF") + b"\x00" + encoded_K).digest()
+    return hashlib.sha256(pp.label(b"KDF") + b"\x00" + encoded_K).digest()
